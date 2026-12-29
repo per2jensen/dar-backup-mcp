@@ -1,7 +1,9 @@
 [project]
 name = "dar-backup-mcp"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 version = "0.1.0"
-description = "Add your description here"
+description = "dar-backup mcp server"
 readme = "README.md"
 authors = [
     { name = "Per Jensen", email = "per2jensen@gmail.com" }

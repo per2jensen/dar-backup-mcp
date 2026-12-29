@@ -15,12 +15,12 @@ https://github.com
 
 `dar-backup-mcp` is a Model Context Protocol (MCP) server exposing operational inspection, verification, and management capabilities for `dar-backup` archives.
 
-The server is designed around **Streamable HTTP** (`MCP` specification `2025-03-26+`) over **HTTP/2**, fronted by **HAProxy** for TLS termination, ALPN negotiation, and long-lived stream management. This architecture cleanly separates transport/ingress concerns from application logic and translates directly to enterprise reverse-proxy and Kubernetes/OpenShift ingress environments.
+The server is designed around **Streamable HTTP** (`MCP` specification `2025-11-25+`) over **HTTP/2**, fronted by **HAProxy** for TLS termination, ALPN negotiation, and long-lived stream management. This architecture cleanly separates transport/ingress concerns from application logic and translates directly to enterprise reverse-proxy and Kubernetes/OpenShift ingress environments.
 
 ### Goals
 *   Provide a single, modular MCP server (`dar-backup-mcp`) compatible with **Python 3.12+** (supporting Ubuntu 24.04 LTS and newer environments).
 *   Support **Streamable HTTP** (`/mcp`) with end-to-end **HTTP/2** (`h2` / `h2c`) and Server-Sent Events (SSE) streaming.
-*   Establish clear reverse-proxy requirements (timeouts, buffering, ALPN, and session affinity) suitable for standalone HAProxy deployments as well as OpenShift Routes.
+*   Establish clear reverse-proxy requirements (timeouts, buffering, ALPN, DNS rebinding protection, and session affinity) suitable for standalone HAProxy deployments as well as OpenShift Routes.
 
 ### Non-Goals
 *   Implementing custom authentication inside the MCP application layer (delegated to the reverse proxy, network perimeter, or platform ingress).
@@ -122,7 +122,12 @@ To reliably proxy Streamable HTTP over HTTP/2, HAProxy requires three specific s
         server dar_mcp 127.0.0.1:8000 check
         ```
 
-### 4.3 Session State & Horizontal Scaling
+### 4.3 DNS Rebinding Protection (`Host` Header Validation)
+When `MCPServer.streamable_http_app()` binds to loopback (`127.0.0.1`), MCP SDK v2 enables DNS rebinding protection by default, allowing only `127.0.0.1:*`, `localhost:*`, and `[::1]:*`. Because reverse proxies forward the external `Host` header, unconfigured external hostnames will be rejected with **`HTTP 421 Misdirected Request` (`Invalid Host header`)**.
+
+`dar-backup-mcp` resolves this via `TransportSecuritySettings` and the `MCP_ALLOWED_HOSTS` environment variable (a comma-separated list of `host[:port]` entries appended to the loopback allowlist).
+
+### 4.4 Session State & Horizontal Scaling
 Streamable HTTP tracks stateful sessions via the `mcp-session-id` HTTP header (configured via `mcp.streamable_http_app(stateless_http=...)`):
 *   **Stateful Mode (`stateless_http=False`):** Session context is stored in process memory. If scaled behind a load balancer with multiple replicas, **session stickiness** (e.g., cookie-based affinity or routing on `mcp-session-id`) is required.
 *   **Stateless Mode (`stateless_http=True`):** Each request is independent. Suitable for horizontal scaling without sticky sessions, provided tools do not rely on multi-step server-side session state.
@@ -136,12 +141,13 @@ Because OpenShift's default ingress controller is built on HAProxy, the reverse-
 | **TLS & HTTP/2 Frontend** | `bind *:443 ssl ... alpn h2,http/1.1` | `tls.termination: edge` (or `reencrypt`); HTTP/2 enabled at ingress |
 | **Long-Lived SSE Streams** | `timeout server 1h` / `timeout tunnel 1h` | Annotation: `haproxy.router.openshift.io/timeout: 1h` |
 | **End-to-End HTTP/2 (`h2c`)** | `server ... proto h2` | Annotation: `haproxy.router.openshift.io/h2c: "true"` (or HTTP/2 service port) |
+| **Host Header Allowlist** | `MCP_ALLOWED_HOSTS="host[:port]"` | Set `MCP_ALLOWED_HOSTS` env var on Deployment to match the OpenShift `Route` host |
 | **Session Stickiness** | HAProxy stick-table / cookie insertion | Default router cookie affinity (or `stateless_http=True` in `streamable_http_app()`) |
 
 ## 6. Security Considerations
 
 *   **Network Isolation:** The ASGI server (`Hypercorn`) binds strictly to loopback (`127.0.0.1:8000`) or an internal pod interface so unauthenticated cleartext traffic is never directly reachable.
 *   **TLS Enforcement:** All external client traffic terminates at HAProxy over TLS 1.2/1.3.
+*   **DNS Rebinding Protection:** `TransportSecuritySettings` remains active in production, explicitly restricting accepted `Host` headers to loopback and `MCP_ALLOWED_HOSTS`.
 *   **Least-Privilege Execution:** `dar-backup-mcp` runs as a dedicated non-root service account with read/execute permissions scoped strictly to `dar-backup` configuration, catalogs, and archive directories.
 *   **Input Validation:** All tool arguments passed to underlying `dar-backup` commands are strictly validated and invoked via argument lists (never shell interpolation) to prevent command injection.
-

@@ -4,16 +4,15 @@
 import asyncio
 import json
 import socket
+import time
 from collections.abc import AsyncIterator
 
-import time  
 import httpx2
 import pytest
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
 
-#from dar_backup_mcp.server import app
-from dar_backup_mcp.server import mcp  # Import `mcp` instead of `app`
+from dar_backup_mcp.server import mcp
 
 
 def _get_free_port() -> int:

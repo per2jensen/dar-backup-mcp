@@ -67,6 +67,10 @@ dar-backup-mcp/
     ```bash
     uv run dar-backup-mcp
     ```
+    To allow requests proxied from an external hostname (avoiding `HTTP 421 Invalid Host header` from DNS rebinding protection), set `MCP_ALLOWED_HOSTS`:
+    ```bash
+    MCP_ALLOWED_HOSTS="https://example.com" uv run dar-backup-mcp
+    ```
 
 *   **Run with auto-reload during development:**
     ```bash
@@ -81,6 +85,8 @@ dar-backup-mcp/
       -H "Content-Type: application/json" \
       -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl-stream","version":"0.1.0"}}}' \
       http://localhost:8000/mcp | awk -F': ' 'tolower(\$1)=="mcp-session-id" {gsub\((/\r/,\)"",\$2); print \$2}')
+
+    echo "SESSION_ID=\$SESSION_ID"
 
     # 2. Acknowledge initialization
     curl -sS -o /dev/null --http2-prior-knowledge \
