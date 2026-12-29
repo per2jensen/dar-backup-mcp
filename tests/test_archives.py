@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2027-2027 Per Jensen
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from pathlib import Path
+
+import pytest
+
+from dar_backup_mcp.archives import ArchiveListingError, discover_archives
+
+
+def _write_slice(backup_dir: Path, name: str, slice_no: int, size: int = 100) -> None:
+    """Create a real dar slice file with a deterministic size."""
+    (backup_dir / f"{name}.{slice_no}.dar").write_bytes(b"x" * size)
+
+
+def test_discover_archives_groups_slices_and_sorts_newest_first(tmp_path: Path) -> None:
+    """Slices sharing a base name must be grouped and sorted by date descending."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 1, 100)
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 2, 50)
+    _write_slice(backup_dir, "media_DIFF_2026-01-02", 1, 200)
+    _write_slice(backup_dir, "docs_INCR_2026-01-03", 1, 300)
+    (backup_dir / "notes.txt").write_bytes(b"x" * 10)
+    (backup_dir / "random.1.dar").write_bytes(b"x" * 10)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 3
+    assert [archive.name for archive in listing.archives] == [
+        "docs_INCR_2026-01-03",
+        "media_DIFF_2026-01-02",
+        "media_FULL_2026-01-01",
+    ]
+    full = listing.archives[2]
+    assert full.slice_count == 2
+    assert full.total_size_bytes == 150
+    assert full.complete is True
+
+
+def test_discover_archives_marks_gapped_slices_incomplete(tmp_path: Path) -> None:
+    """An archive missing a middle slice must be reported as incomplete."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 1, 100)
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 3, 100)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 1
+    assert listing.archives[0].slice_count == 2
+    assert listing.archives[0].complete is False
+
+
+def test_discover_archives_filters_by_definition_and_type(tmp_path: Path) -> None:
+    """Definition and backup type filters must restrict the returned archives."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 1)
+    _write_slice(backup_dir, "media_DIFF_2026-01-02", 1)
+    _write_slice(backup_dir, "docs_FULL_2026-01-01", 1)
+
+    media = discover_archives(backup_dir, definition="media")
+    docs_full = discover_archives(backup_dir, definition="docs", backup_type="full")
+
+    assert media.total_count == 2
+    assert {archive.definition for archive in media.archives} == {"media"}
+    assert docs_full.total_count == 1
+    assert docs_full.archives[0].name == "docs_FULL_2026-01-01"
+
+
+def test_discover_archives_paginates_and_reports_truncation(tmp_path: Path) -> None:
+    """Pagination must return only the requested page and set truncation metadata."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    for day in range(1, 4):
+        _write_slice(backup_dir, f"media_FULL_2026-01-0{day}", 1)
+
+    first_page = discover_archives(backup_dir, limit=2)
+    last_page = discover_archives(backup_dir, limit=2, offset=2)
+
+    assert first_page.total_count == 3
+    assert first_page.returned_count == 2
+    assert first_page.truncated is True
+    assert first_page.next_offset == 2
+    assert last_page.returned_count == 1
+    assert last_page.truncated is False
+    assert last_page.next_offset is None
+
+
+@pytest.mark.parametrize("limit", [0, 101, -1])
+def test_discover_archives_rejects_invalid_limit(tmp_path: Path, limit: int) -> None:
+    """An out-of-range limit must raise ValueError before any filesystem access."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+
+    with pytest.raises(ValueError, match="limit"):
+        discover_archives(backup_dir, limit=limit)
+
+
+def test_discover_archives_rejects_negative_offset(tmp_path: Path) -> None:
+    """A negative offset must raise ValueError before any filesystem access."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+
+    with pytest.raises(ValueError, match="offset"):
+        discover_archives(backup_dir, offset=-1)
+
+
+@pytest.mark.parametrize("definition", ["", "   ", "/etc", "../media", "media/../x"])
+def test_discover_archives_rejects_invalid_definition(
+    tmp_path: Path, definition: str
+) -> None:
+    """Path-like or empty definition filters must be rejected."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+
+    with pytest.raises(ValueError, match="definition"):
+        discover_archives(backup_dir, definition=definition)
+
+
+def test_discover_archives_missing_backup_dir_raises_clean_error(
+    tmp_path: Path,
+) -> None:
+    """A missing backup directory must raise a clean domain error."""
+    with pytest.raises(ArchiveListingError, match="BACKUP_DIR does not exist"):
+        discover_archives(tmp_path / "missing")

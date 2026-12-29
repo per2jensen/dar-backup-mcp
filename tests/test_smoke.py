@@ -6,6 +6,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -27,8 +28,6 @@ def _parse_sse_data(body: str) -> dict:
         if line.startswith("data: "):
             return json.loads(line.removeprefix("data: "))
     raise AssertionError(f"No SSE data line found in response:\n{body}")
-
-
 
 
 @pytest.fixture
@@ -130,7 +129,6 @@ async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
         assert ping_data["result"]["content"] == [{"type": "text", "text": "pong"}]
 
 
-
 @pytest.mark.anyio
 async def test_server_http2_incremental_streaming(http2_server_url: str) -> None:
     """Prove multiple HTTP/2 DATA frames stream incrementally before completion."""
@@ -219,3 +217,79 @@ async def test_server_http2_incremental_streaming(http2_server_url: str) -> None
             "result": "Streaming complete"
         }
 
+
+@pytest.mark.anyio
+async def test_list_archives_tool_end_to_end(
+    http2_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call the registered list_archives tool over HTTP/2 and assert structured output."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    (backup_dir / "media_FULL_2026-01-01.1.dar").write_bytes(b"x" * 100)
+    (backup_dir / "media_FULL_2026-01-01.2.dar").write_bytes(b"x" * 50)
+
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(
+        "[DIRECTORIES]\n"
+        f"BACKUP_DIR = {backup_dir}\n"
+        f"BACKUP.D_DIR = {tmp_path / 'backup.d'}\n"
+    )
+    monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
+
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        init_resp = await client.post(
+            http2_server_url,
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-list", "version": "0.1.0"},
+                },
+            },
+        )
+        session_id = init_resp.headers["mcp-session-id"]
+        session_headers = {**headers, "mcp-session-id": session_id}
+
+        await client.post(
+            http2_server_url,
+            headers=session_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+
+        list_resp = await client.post(
+            http2_server_url,
+            headers=session_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_archives",
+                    "arguments": {"limit": 10},
+                },
+            },
+        )
+
+    assert list_resp.status_code == 200
+    list_data = _parse_sse_data(list_resp.text)
+    assert list_data["id"] == 2
+    assert list_data["result"]["isError"] is False
+
+    content = list_data["result"]["structuredContent"]
+    assert content["total_count"] == 1
+    assert content["returned_count"] == 1
+    assert content["truncated"] is False
+    assert content["archives"][0]["name"] == "media_FULL_2026-01-01"
+    assert content["archives"][0]["definition"] == "media"
+    assert content["archives"][0]["slice_count"] == 2
+    assert content["archives"][0]["complete"] is True
+    assert content["archives"][0]["total_size_bytes"] == 150

@@ -21,6 +21,7 @@ I do have a private demo set up with mcp server running behind an haproxy on a r
 
 *   **[Design Document (`doc/DESIGN.md`)](doc/DESIGN.md):** Streamable HTTP over HTTP/2 (`h2`/`h2c`), HAProxy reverse-proxy configuration, DNS rebinding protection, and OpenShift `Route` portability.
 *   **[Development Setup (`doc/DEV.md`)](doc/DEV.md):** Local Python 3.12+ setup with `uv`, running Hypercorn, `curl` HTTP/2 streaming tests, and `pytest`.
+*   **[Configuration (`doc/config.md`)](doc/config.md):** Config file discovery, environment variables, CLI flags, and an example `dar-backup.conf`.
 
 ## Quick Start
 
@@ -35,6 +36,19 @@ uv run pytest -v
 # Start the MCP server on 127.0.0.1:8000 (HTTP/2 h2c)
 uv run dar-backup-mcp
 ```
+
+## Tools
+
+The server currently exposes `ping`, `stream_test`, and `list_archives`.
+
+`list_archives` reads `[DIRECTORIES] BACKUP_DIR` from the `dar-backup`
+configuration file and returns archive metadata grouped by base archive name.
+It supports filtering by backup definition and archive type, plus offset and
+limit pagination.
+
+The configuration file defaults to `~/.config/dar-backup/dar-backup.conf`. Set
+`DAR_BACKUP_MCP_CONFIG_FILE` to override it, or pass `--config-file` when
+starting the server. The server also accepts `--host` and `--port`.
 
 ## License
 

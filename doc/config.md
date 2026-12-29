@@ -1,0 +1,95 @@
+<!--
+SPDX-FileCopyrightText: 2027-2027 Per Jensen
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This file is part of dar-backup-mcp:
+https://github.com/per2jensen/dar-backup-mcp
+
+License terms and warranty disclaimer:
+https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
+
+or see the included `LICENSE` file.
+-->
+
+# Configuration
+
+`dar-backup-mcp` reads its archive location from an existing `dar-backup`
+configuration file. The MCP server does not keep a separate archive-directory
+setting.
+
+## Config file discovery
+
+The config file is resolved in this order:
+
+1. The `--config-file` CLI option.
+2. The `DAR_BACKUP_MCP_CONFIG_FILE` environment variable.
+3. `~/.config/dar-backup/dar-backup.conf`.
+
+When `--config-file` is supplied, the value is exported as
+`DAR_BACKUP_MCP_CONFIG_FILE` for the lifetime of the server process.
+
+## Settings read from dar-backup.conf
+
+| Section | Key | Required | Used by |
+| :--- | :--- | :--- | :--- |
+| `[DIRECTORIES]` | `BACKUP_DIR` | Yes | Directory scanned by `list_archives` for `.dar` archive slices. |
+| `[DIRECTORIES]` | `BACKUP.D_DIR` | No for `dar-backup-mcp` | Read now and reserved for later definition tools. `dar-backup` itself requires it. |
+
+Both paths support tilde expansion (`~`) and environment variables such as
+`$HOME`. Any other sections in the file are ignored by `dar-backup-mcp`, which
+allows one `dar-backup.conf` to be shared between `dar-backup` and the MCP
+server.
+
+## Environment variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `DAR_BACKUP_MCP_CONFIG_FILE` | `~/.config/dar-backup/dar-backup.conf` | Path to the `dar-backup.conf` file to load. |
+| `DAR_BACKUP_MCP_HOST` | `127.0.0.1` | Host interface the Hypercorn server binds to. |
+| `DAR_BACKUP_MCP_PORT` | `8000` | Port the Hypercorn server binds to. |
+| `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra `host[:port]` entries allowed by DNS rebinding protection. |
+
+## CLI flags
+
+| Flag | Description |
+| :--- | :--- |
+| `--config-file PATH` | Load `PATH` instead of `DAR_BACKUP_MCP_CONFIG_FILE` or the default. |
+| `--host HOST` | Bind to `HOST` instead of `DAR_BACKUP_MCP_HOST` or `127.0.0.1`. |
+| `--port PORT` | Bind to `PORT` instead of `DAR_BACKUP_MCP_PORT` or `8000`. |
+| `-h`, `--help` | Print usage information and exit. |
+
+## Example config file
+
+The following is a minimal `dar-backup.conf` containing the settings
+`dar-backup-mcp` reads:
+
+```ini
+# SPDX-FileCopyrightText: 2027-2027 Per Jensen
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of dar-backup-mcp:
+# https://github.com/per2jensen/dar-backup-mcp
+#
+# License terms and warranty disclaimer:
+# https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
+#
+# or see the included `LICENSE` file.
+
+[DIRECTORIES]
+BACKUP_DIR = /srv/dar-backup/backups
+BACKUP.D_DIR = /srv/dar-backup/backup.d
+```
+
+With that file in place, the server can be started with:
+
+```bash
+DAR_BACKUP_MCP_CONFIG_FILE=/srv/dar-backup/dar-backup.conf \
+  uv run dar-backup-mcp
+```
+
+The same result can be achieved with the CLI flag:
+
+```bash
+uv run dar-backup-mcp --config-file /srv/dar-backup/dar-backup.conf
+```
