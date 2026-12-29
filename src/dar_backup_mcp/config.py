@@ -82,7 +82,7 @@ def load_config(config_file: str | os.PathLike[str] | None = None) -> DarBackupC
             required DIRECTORIES settings.
     """
     path = _resolve_config_path(config_file)
-    parser = configparser.ConfigParser(inline_comment_prefixes=("#",))
+    parser = configparser.RawConfigParser(inline_comment_prefixes=("#",))
     try:
         with path.open("r", encoding="utf-8") as handle:
             parser.read_file(handle)

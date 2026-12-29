@@ -23,6 +23,27 @@ or see the included `LICENSE` file.
   pagination.
 - `--config-file`, `--host`, and `--port` CLI flags for the server entrypoint.
 
+### Security
+
+- Reject `definition` filters longer than 30 characters.
+- Cap per-call directory scanning with `DAR_BACKUP_MCP_MAX_DIR_ENTRIES`
+  (default 100000).
+- Stop following symlinks when scanning `BACKUP_DIR`.
+- Remove the absolute `backup_dir` path from `list_archives` results.
+- Document HAProxy request body-size and per-source rate-limit guidance.
+- Validate the config file at server startup and build the ASGI app through a
+  factory.
+- Gate the `stream_test` debug tool behind
+  `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` and bound its steps and delay.
+- Parse `DAR_BACKUP_MCP_PORT` inside `main()` with clean errors.
+- Add HAProxy `mcp-session-id` stickiness guidance.
+- Detect duplicate normalized slice numbers in `list_archives`.
+- Use `RawConfigParser` to avoid `%` interpolation in configured paths.
+- Switch `create_app()` to `stateless_http=True`.
+- Reuse the module-level ASGI app in `main()` instead of instantiating it
+  twice.
+- Annotate `ping` as read-only.
+
 ### Documentation
 
 - Add `doc/config.md` describing config discovery, settings, and an example

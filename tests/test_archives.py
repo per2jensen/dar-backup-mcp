@@ -119,6 +119,93 @@ def test_discover_archives_rejects_invalid_definition(
         discover_archives(backup_dir, definition=definition)
 
 
+def test_discover_archives_accepts_definition_at_max_length(tmp_path: Path) -> None:
+    """A definition of exactly 30 characters must be accepted."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    definition = "d" * 30
+    _write_slice(backup_dir, f"{definition}_FULL_2026-01-01", 1)
+
+    listing = discover_archives(backup_dir, definition=definition)
+
+    assert listing.total_count == 1
+    assert listing.archives[0].definition == definition
+
+
+def test_discover_archives_rejects_definition_over_max_length(tmp_path: Path) -> None:
+    """A definition longer than 30 characters must be rejected."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+
+    with pytest.raises(ValueError, match="definition"):
+        discover_archives(backup_dir, definition="d" * 31)
+
+
+def test_discover_archives_ignores_symlinked_slices(tmp_path: Path) -> None:
+    """Symlinked archive slices must not be stat'd or included in results."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    outside = tmp_path / "outside.dar"
+    outside.write_bytes(b"x" * 100)
+    (backup_dir / "media_FULL_2026-01-01.1.dar").symlink_to(outside)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 0
+
+
+def test_discover_archives_does_not_double_count_duplicate_slices(
+    tmp_path: Path,
+) -> None:
+    """Padded duplicate slice numbers must be counted once, not summed twice."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 1, 100)
+    (backup_dir / "media_FULL_2026-01-01.01.dar").write_bytes(b"x" * 100)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 1
+    assert listing.archives[0].slice_count == 1
+    assert listing.archives[0].total_size_bytes == 100
+
+
+def test_discover_archives_parses_definition_containing_dot(tmp_path: Path) -> None:
+    """A definition name containing a dot must still parse to the correct name."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "home.2026_FULL_2026-01-01", 1)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 1
+    assert listing.archives[0].definition == "home.2026"
+
+
+def test_discover_archives_rejects_directory_entry_limit_exceeded(
+    tmp_path: Path,
+) -> None:
+    """Exceeding the per-call directory entry limit must raise a clean error."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "a_FULL_2026-01-01", 1)
+    _write_slice(backup_dir, "b_FULL_2026-01-02", 1)
+
+    with pytest.raises(ArchiveListingError, match="too many entries"):
+        discover_archives(backup_dir, max_entries=1)
+
+
+def test_discover_archives_does_not_expose_backup_dir(tmp_path: Path) -> None:
+    """The listing result must not expose the absolute BACKUP_DIR path."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 1)
+
+    listing = discover_archives(backup_dir)
+
+    assert "backup_dir" not in listing.model_dump()
+
+
 def test_discover_archives_missing_backup_dir_raises_clean_error(
     tmp_path: Path,
 ) -> None:

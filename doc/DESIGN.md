@@ -129,6 +129,9 @@ When `MCPServer.streamable_http_app()` binds to loopback (`127.0.0.1`), MCP SDK 
 
 ### 4.4 Session State & Horizontal Scaling
 Streamable HTTP tracks stateful sessions via the `mcp-session-id` HTTP header (configured via `mcp.streamable_http_app(stateless_http=...)`):
+`dar-backup-mcp` defaults to `stateless_http=True`, so each request is
+independent and no session affinity is required.
+
 *   **Stateful Mode (`stateless_http=False`):** Session context is stored in process memory. If scaled behind a load balancer with multiple replicas, **session stickiness** (e.g., cookie-based affinity or routing on `mcp-session-id`) is required.
 *   **Stateless Mode (`stateless_http=True`):** Each request is independent. Suitable for horizontal scaling without sticky sessions, provided tools do not rely on multi-step server-side session state.
 
@@ -142,7 +145,7 @@ Because OpenShift's default ingress controller is built on HAProxy, the reverse-
 | **Long-Lived SSE Streams** | `timeout server 1h` / `timeout tunnel 1h` | Annotation: `haproxy.router.openshift.io/timeout: 1h` |
 | **End-to-End HTTP/2 (`h2c`)** | `server ... proto h2` | Annotation: `haproxy.router.openshift.io/h2c: "true"` (or HTTP/2 service port) |
 | **Host Header Allowlist** | `MCP_ALLOWED_HOSTS="host[:port]"` | Set `MCP_ALLOWED_HOSTS` env var on Deployment to match the OpenShift `Route` host |
-| **Session Stickiness** | HAProxy stick-table / cookie insertion | Default router cookie affinity (or `stateless_http=True` in `streamable_http_app()`) |
+| **Session Stickiness** | Not required with `stateless_http=True` | Default router cookie affinity is not required |
 
 ## 6. Security Considerations
 
@@ -151,3 +154,31 @@ Because OpenShift's default ingress controller is built on HAProxy, the reverse-
 *   **DNS Rebinding Protection:** `TransportSecuritySettings` remains active in production, explicitly restricting accepted `Host` headers to loopback and `MCP_ALLOWED_HOSTS`.
 *   **Least-Privilege Execution:** `dar-backup-mcp` runs as a dedicated non-root service account with read/execute permissions scoped strictly to `dar-backup` configuration, catalogs, and archive directories.
 *   **Input Validation:** All tool arguments passed to underlying `dar-backup` commands are strictly validated and invoked via argument lists (never shell interpolation) to prevent command injection.
+
+### Reverse-proxy request limits
+
+Authentication and rate limiting are enforced at HAProxy, not inside the MCP
+application. The frontend should buffer and cap request bodies and apply a
+per-source request rate limit:
+
+```haproxy
+option http-buffer-request
+http-request deny if { req.body_len gt 65536 }
+stick-table type ip size 100k expire 60s store http_req_rate(10s)
+http-request track-sc0 src
+http-request deny if { sc_http_req_rate(0) gt 30 }
+```
+
+### Session stickiness
+
+The current default is `stateless_http=True`, so no `mcp-session-id`
+stickiness is required. If a future release switches back to stateful sessions,
+HAProxy must route every request for a session to the same backend using the
+`mcp-session-id` header:
+
+```haproxy
+backend mcp_hypercorn
+    stick-table type string len 128 size 100k expire 1h
+    stick on hdr(mcp-session-id)
+    server dar_backup_mcp 127.0.0.1:8000 proto h2 check
+```

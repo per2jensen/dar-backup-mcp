@@ -13,7 +13,7 @@ import pytest
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
 
-from dar_backup_mcp.server import mcp
+from dar_backup_mcp.server import create_app, mcp
 
 
 def _get_free_port() -> int:
@@ -30,6 +30,23 @@ def _parse_sse_data(body: str) -> dict:
     raise AssertionError(f"No SSE data line found in response:\n{body}")
 
 
+def test_create_app_exposes_mcp_route() -> None:
+    """The built ASGI app must expose the Streamable HTTP /mcp route."""
+    app = create_app()
+
+    assert any(getattr(route, "path", None) == "/mcp" for route in app.routes)
+
+
+@pytest.mark.anyio
+async def test_ping_is_annotated_read_only() -> None:
+    """The ping tool must advertise read_only_hint to MCP clients."""
+    tools = await mcp.list_tools()
+    ping = next(tool for tool in tools if tool.name == "ping")
+
+    assert ping.annotations is not None
+    assert ping.annotations.read_only_hint is True
+
+
 @pytest.fixture
 async def http2_server_url() -> AsyncIterator[str]:
     """Run a fresh dar-backup-mcp ASGI app over HTTP/2 (h2c) per test."""
@@ -39,7 +56,7 @@ async def http2_server_url() -> AsyncIterator[str]:
     config.loglevel = "WARNING"
 
     # Build a fresh Starlette/StreamableHTTP app so its lifespan starts cleanly per test
-    test_app = mcp.streamable_http_app(stateless_http=False)
+    test_app = mcp.streamable_http_app(stateless_http=True)
 
     shutdown_event = asyncio.Event()
     server_task = asyncio.create_task(
@@ -85,16 +102,13 @@ async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
         assert init_resp.status_code == 200
         assert init_resp.http_version == "HTTP/2"
 
-        session_id = init_resp.headers.get("mcp-session-id")
-        assert session_id is not None
-
         init_data = _parse_sse_data(init_resp.text)
         assert init_data["result"]["serverInfo"] == {
             "name": "dar-backup",
             "version": "0.1.0",
         }
 
-        session_headers = {**headers, "mcp-session-id": session_id}
+        session_headers = headers
 
         # 2. Send notifications/initialized
         notif_payload = {
@@ -139,7 +153,7 @@ async def test_server_http2_incremental_streaming(http2_server_url: str) -> None
 
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
         # 1. Initialize session
-        init_resp = await client.post(
+        await client.post(
             http2_server_url,
             headers=headers,
             json={
@@ -153,8 +167,7 @@ async def test_server_http2_incremental_streaming(http2_server_url: str) -> None
                 },
             },
         )
-        session_id = init_resp.headers["mcp-session-id"]
-        session_headers = {**headers, "mcp-session-id": session_id}
+        session_headers = headers
 
         # 2. Acknowledge initialization
         await client.post(
@@ -242,7 +255,7 @@ async def test_list_archives_tool_end_to_end(
     }
 
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
-        init_resp = await client.post(
+        await client.post(
             http2_server_url,
             headers=headers,
             json={
@@ -256,8 +269,7 @@ async def test_list_archives_tool_end_to_end(
                 },
             },
         )
-        session_id = init_resp.headers["mcp-session-id"]
-        session_headers = {**headers, "mcp-session-id": session_id}
+        session_headers = headers
 
         await client.post(
             http2_server_url,
@@ -288,6 +300,7 @@ async def test_list_archives_tool_end_to_end(
     assert content["total_count"] == 1
     assert content["returned_count"] == 1
     assert content["truncated"] is False
+    assert "backup_dir" not in content
     assert content["archives"][0]["name"] == "media_FULL_2026-01-01"
     assert content["archives"][0]["definition"] == "media"
     assert content["archives"][0]["slice_count"] == 2

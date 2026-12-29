@@ -67,17 +67,23 @@ dar-backup-mcp/
     ```bash
     uv run dar-backup-mcp
     ```
+    The optional `stream_test` tool is only registered when
+    `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS=1`.
+
     To allow requests proxied from an external hostname (avoiding `HTTP 421 Invalid Host header` from DNS rebinding protection), set `MCP_ALLOWED_HOSTS`:
     ```bash
-    MCP_ALLOWED_HOSTS="https://example.com" uv run dar-backup-mcp
+    MCP_ALLOWED_HOSTS="example.com" uv run dar-backup-mcp
     ```
 
 *   **Run with auto-reload during development:**
     ```bash
-    uv run hypercorn dar_backup_mcp.server:app --bind 127.0.0.1:8000 --reload
+    DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS=1 \
+      uv run hypercorn dar_backup_mcp.server:app --bind 127.0.0.1:8000 --reload
     ```
 
 *   **Test HTTP/2 streaming manually with `curl`:**
+    Start the server with `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS=1` before running
+    this example, otherwise the `stream_test` tool is not registered.
     ```bash
     # 1. Initialize & grab SESSION_ID
     SESSION_ID=\$(curl -sS -D - -o /dev/null --http2-prior-knowledge \

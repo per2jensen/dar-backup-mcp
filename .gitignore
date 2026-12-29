@@ -12,3 +12,5 @@ wheels/
 # Ignore LOCAL doc's stuff
 doc/*LOCAL*
 .agents/plans/*
+
+build-deploy.sh

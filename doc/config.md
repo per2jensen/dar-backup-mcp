@@ -48,6 +48,8 @@ server.
 | `DAR_BACKUP_MCP_CONFIG_FILE` | `~/.config/dar-backup/dar-backup.conf` | Path to the `dar-backup.conf` file to load. |
 | `DAR_BACKUP_MCP_HOST` | `127.0.0.1` | Host interface the Hypercorn server binds to. |
 | `DAR_BACKUP_MCP_PORT` | `8000` | Port the Hypercorn server binds to. |
+| `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` call. |
+| `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` | `0` | Set to `1`, `true`, or `yes` to register the `stream_test` tool. |
 | `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra `host[:port]` entries allowed by DNS rebinding protection. |
 
 ## CLI flags

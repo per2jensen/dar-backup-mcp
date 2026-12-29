@@ -4,7 +4,7 @@
 import argparse
 import asyncio
 import os
-from typing import Annotated
+from typing import Annotated, Any
 
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
@@ -13,32 +13,67 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from dar_backup_mcp.archives import ArchiveListing, BackupType, discover_archives
-from dar_backup_mcp.config import CONFIG_FILE_ENV_VAR, load_config
+from dar_backup_mcp.archives import (
+    DEFAULT_MAX_DIR_ENTRIES,
+    MAX_DIR_ENTRIES_UPPER_BOUND,
+    ArchiveListing,
+    BackupType,
+    discover_archives,
+)
+from dar_backup_mcp.config import CONFIG_FILE_ENV_VAR, ConfigError, load_config
+
+MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
+DEBUG_TOOLS_ENV_VAR = "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS"
 
 mcp = MCPServer("dar-backup", version="0.1.0")
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def ping() -> str:
     """Health check tool to verify MCP HTTP/2 connectivity."""
     return "pong"
 
 
-@mcp.tool()
-async def stream_test(ctx: Context, steps: int = 3, delay: float = 0.2) -> str:
-    """Emit incremental progress notifications to prove unbuffered HTTP/2 streaming."""
-    for step in range(1, steps + 1):
-        await ctx.report_progress(step, total=steps, message=f"Step {step} of {steps}")
-        await asyncio.sleep(delay)
-    return "Streaming complete"
+def _debug_tools_enabled() -> bool:
+    """Return True when the optional debug tools are enabled."""
+    return os.environ.get(DEBUG_TOOLS_ENV_VAR, "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+if _debug_tools_enabled():
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def stream_test(
+        ctx: Context,
+        steps: Annotated[
+            int,
+            Field(description="Number of progress steps.", ge=1, le=20),
+        ] = 3,
+        delay: Annotated[
+            float,
+            Field(description="Seconds between progress steps.", ge=0.0, le=5.0),
+        ] = 0.2,
+    ) -> str:
+        """Emit incremental progress notifications to prove unbuffered HTTP/2 streaming."""
+        for step in range(1, steps + 1):
+            await ctx.report_progress(
+                step, total=steps, message=f"Step {step} of {steps}"
+            )
+            await asyncio.sleep(delay)
+        return "Streaming complete"
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 async def list_archives(
     definition: Annotated[
         str | None,
-        Field(description="Only return archives for this backup definition."),
+        Field(
+            description="Only return archives for this backup definition.",
+            max_length=30,
+        ),
     ] = None,
     backup_type: Annotated[
         BackupType | None,
@@ -55,6 +90,7 @@ async def list_archives(
 ) -> ArchiveListing:
     """List available dar archives in the configured BACKUP_DIR."""
     config = load_config()
+    max_entries = _resolve_max_dir_entries()
     return await asyncio.to_thread(
         discover_archives,
         config.backup_dir,
@@ -62,7 +98,25 @@ async def list_archives(
         backup_type=backup_type,
         limit=limit,
         offset=offset,
+        max_entries=max_entries,
     )
+
+
+def _resolve_max_dir_entries() -> int:
+    """Resolve the per-call directory entry limit from the environment."""
+    raw = os.environ.get(MAX_DIR_ENTRIES_ENV_VAR, "")
+    if not raw.strip():
+        return DEFAULT_MAX_DIR_ENTRIES
+    try:
+        max_entries = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{MAX_DIR_ENTRIES_ENV_VAR} must be an integer") from exc
+    if not 1 <= max_entries <= MAX_DIR_ENTRIES_UPPER_BOUND:
+        raise ValueError(
+            f"{MAX_DIR_ENTRIES_ENV_VAR} must be between 1 and "
+            f"{MAX_DIR_ENTRIES_UPPER_BOUND}"
+        )
+    return max_entries
 
 
 def _build_transport_security() -> TransportSecuritySettings:
@@ -77,11 +131,16 @@ def _build_transport_security() -> TransportSecuritySettings:
     )
 
 
+def create_app() -> Any:
+    """Build the ASGI application from the current environment settings."""
+    return mcp.streamable_http_app(
+        stateless_http=True,
+        transport_security=_build_transport_security(),
+    )
+
+
 # ASGI application for Hypercorn (serves Streamable HTTP at /mcp)
-app = mcp.streamable_http_app(
-    stateless_http=False,
-    transport_security=_build_transport_security(),
-)
+app = create_app()
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -105,8 +164,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--port",
-        type=int,
-        default=int(os.environ.get("DAR_BACKUP_MCP_PORT", "8000")),
+        default=os.environ.get("DAR_BACKUP_MCP_PORT", "8000"),
         help="Port to bind (default: 8000).",
     )
     return parser
@@ -116,11 +174,20 @@ def main() -> None:
     """Start the MCP server over HTTP/2 (h2c) via Hypercorn."""
     parser = _build_arg_parser()
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
+    try:
+        port = int(args.port)
+    except ValueError:
+        parser.error("--port must be an integer between 1 and 65535")
+    if not 1 <= port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if args.config_file:
         os.environ[CONFIG_FILE_ENV_VAR] = os.path.expanduser(args.config_file)
 
+    try:
+        load_config(args.config_file)
+    except ConfigError as exc:
+        parser.error(str(exc))
+
     config = Config()
-    config.bind = [f"{args.host}:{args.port}"]
+    config.bind = [f"{args.host}:{port}"]
     asyncio.run(serve(app, config))

@@ -45,3 +45,14 @@ def test_load_config_empty_backup_dir_raises(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="empty BACKUP_DIR"):
         load_config(config_file)
+
+
+def test_load_config_path_with_percent_does_not_interpolate(tmp_path: Path) -> None:
+    """A percent sign in a configured path must be treated literally."""
+    backup_dir = tmp_path / "backup_100%_dir"
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {backup_dir}\n")
+
+    config = load_config(config_file)
+
+    assert config.backup_dir == backup_dir

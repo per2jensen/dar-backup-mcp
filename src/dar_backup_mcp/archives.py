@@ -30,6 +30,9 @@ _ARCHIVE_RE = re.compile(
     r"^(?P<definition>.+)_(?P<backup_type>FULL|DIFF|INCR)_(?P<date>\d{4}-\d{2}-\d{2})$"
 )
 _BACKUP_TYPE_ORDER: dict[str, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
+MAX_DEFINITION_LENGTH = 30
+DEFAULT_MAX_DIR_ENTRIES = 100_000
+MAX_DIR_ENTRIES_UPPER_BOUND = 10_000_000
 
 
 class ArchiveListingError(RuntimeError):
@@ -47,7 +50,11 @@ class ArchiveSummary(BaseModel):
     date: dt.date = Field(description="Backup date parsed from the archive name.")
     slice_count: int = Field(description="Number of .N.dar slice files found.")
     complete: bool = Field(
-        description="True when slice numbers are contiguous starting from 1."
+        description=(
+            "True when observed slice numbers are contiguous from 1 to the "
+            "highest observed slice; a missing final slice cannot be detected "
+            "without catalog data."
+        )
     )
     total_size_bytes: int = Field(description="Sum of the found slice file sizes.")
 
@@ -55,7 +62,6 @@ class ArchiveSummary(BaseModel):
 class ArchiveListing(BaseModel):
     """A bounded, paginated list of discovered archives."""
 
-    backup_dir: str = Field(description="Directory that was scanned for archives.")
     archives: list[ArchiveSummary] = Field(description="Archives in the current page.")
     total_count: int = Field(description="Total number of matching archives.")
     returned_count: int = Field(description="Number of archives in this page.")
@@ -107,6 +113,10 @@ def _validate_definition(definition: str | None) -> str | None:
         raise TypeError("definition must be a string")
     if not definition.strip():
         raise ValueError("definition must not be empty")
+    if len(definition) > MAX_DEFINITION_LENGTH:
+        raise ValueError(
+            f"definition must be at most {MAX_DEFINITION_LENGTH} characters"
+        )
     if "\x00" in definition:
         raise ValueError("definition contains invalid characters")
     if "/" in definition or "\\" in definition:
@@ -138,8 +148,19 @@ def _coerce_backup_dir(backup_dir: str | os.PathLike[str]) -> Path:
     return Path(os.path.expanduser(os.path.expandvars(str(raw))))
 
 
+def _validate_max_entries(max_entries: int) -> int:
+    """Validate the per-call directory entry limit and return it unchanged."""
+    if isinstance(max_entries, bool) or not isinstance(max_entries, int):
+        raise TypeError("max_entries must be an integer")
+    if not 1 <= max_entries <= MAX_DIR_ENTRIES_UPPER_BOUND:
+        raise ValueError(
+            f"max_entries must be between 1 and {MAX_DIR_ENTRIES_UPPER_BOUND}"
+        )
+    return max_entries
+
+
 def _is_complete(slice_numbers: set[int]) -> bool:
-    """Return True when slice numbers are contiguous starting from 1."""
+    """Return True when observed slices are contiguous from 1 to the maximum."""
     if not slice_numbers:
         return False
     return slice_numbers == set(range(1, max(slice_numbers) + 1))
@@ -152,6 +173,7 @@ def discover_archives(
     backup_type: str | None = None,
     limit: int = 20,
     offset: int = 0,
+    max_entries: int = DEFAULT_MAX_DIR_ENTRIES,
 ) -> ArchiveListing:
     """Discover dar archives in backup_dir, grouped by base archive name.
 
@@ -161,18 +183,23 @@ def discover_archives(
         backup_type: Optional archive type filter (FULL, DIFF, or INCR).
         limit: Maximum number of archives to return; must be 1 through 100.
         offset: Number of sorted archives to skip; must be >= 0.
+        max_entries: Maximum number of filesystem entries to scan; must be
+            1 through 10000000.
 
     Returns:
         A paginated ArchiveListing sorted by newest archive date first.
 
     Raises:
-        ValueError: If limit, offset, definition, or backup_type is invalid.
-        ArchiveListingError: If backup_dir is not an existing directory.
+        ValueError: If limit, offset, definition, backup_type, or max_entries
+            is invalid.
+        ArchiveListingError: If backup_dir is not an existing directory or the
+            directory entry limit is exceeded.
     """
     limit = _validate_limit(limit)
     offset = _validate_offset(offset)
     definition = _validate_definition(definition)
     backup_type = _normalize_backup_type(backup_type)
+    max_entries = _validate_max_entries(max_entries)
     directory = _coerce_backup_dir(backup_dir)
 
     if not directory.is_dir():
@@ -185,9 +212,16 @@ def discover_archives(
         logger.error("Unable to scan BACKUP_DIR %s: %s", directory, exc)
         raise ArchiveListingError("BACKUP_DIR could not be read") from exc
 
+    scanned_entries = 0
     with scandir_entries as entries:
         for entry in entries:
-            if not entry.is_file(follow_symlinks=True):
+            scanned_entries += 1
+            if scanned_entries > max_entries:
+                raise ArchiveListingError(
+                    "BACKUP_DIR contains too many entries to list safely"
+                )
+
+            if not entry.is_file(follow_symlinks=False):
                 continue
 
             slice_match = _SLICE_RE.match(entry.name)
@@ -224,7 +258,7 @@ def discover_archives(
                 continue
 
             try:
-                size = entry.stat(follow_symlinks=True).st_size
+                size = entry.stat(follow_symlinks=False).st_size
             except OSError as exc:
                 logger.warning(
                     "Skipping archive slice %s: could not read size: %s",
@@ -242,6 +276,14 @@ def discover_archives(
                     date=archive_date,
                 )
                 groups[base_name] = group
+            if slice_number in group.slice_numbers:
+                logger.warning(
+                    "Ignoring duplicate slice number %s for archive %s: %s",
+                    slice_number,
+                    base_name,
+                    entry.name,
+                )
+                continue
             group.slice_numbers.add(slice_number)
             group.total_size_bytes += size
 
@@ -271,7 +313,6 @@ def discover_archives(
     has_more = offset + returned_count < total_count
 
     return ArchiveListing(
-        backup_dir=str(directory),
         archives=page,
         total_count=total_count,
         returned_count=returned_count,
