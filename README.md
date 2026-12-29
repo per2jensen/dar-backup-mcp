@@ -40,11 +40,16 @@ uv run dar-backup-mcp
 ## Tools
 
 The server currently exposes `ping`, `stream_test`, and `list_archives`.
+It also exposes a read-only `dar://backup-definitions` resource that lists the
+configured backup definitions from `BACKUP.D_DIR`.
 
 `list_archives` reads `[DIRECTORIES] BACKUP_DIR` from the `dar-backup`
 configuration file and returns archive metadata grouped by base archive name.
-It supports filtering by backup definition and archive type, plus offset and
-limit pagination.
+It supports filtering by `backup_definition` and `backup_type`, plus offset
+and limit pagination.
+
+The server also sends a short `instructions` string during the MCP initialize
+handshake so agents know what `dar-backup` is and how archive names are formed.
 
 The configuration file defaults to `~/.config/dar-backup/dar-backup.conf`. Set
 `DAR_BACKUP_MCP_CONFIG_FILE` to override it, or pass `--config-file` when

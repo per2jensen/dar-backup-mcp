@@ -27,10 +27,10 @@ BackupType = Literal["FULL", "DIFF", "INCR"]
 
 _SLICE_RE = re.compile(r"^(?P<base>.+)\.(?P<slice>\d+)\.dar$")
 _ARCHIVE_RE = re.compile(
-    r"^(?P<definition>.+)_(?P<backup_type>FULL|DIFF|INCR)_(?P<date>\d{4}-\d{2}-\d{2})$"
+    r"^(?P<backup_definition>.+)_(?P<backup_type>FULL|DIFF|INCR)_(?P<date>\d{4}-\d{2}-\d{2})$"
 )
 _BACKUP_TYPE_ORDER: dict[str, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
-MAX_DEFINITION_LENGTH = 30
+MAX_BACKUP_DEFINITION_LENGTH = 30
 DEFAULT_MAX_DIR_ENTRIES = 100_000
 MAX_DIR_ENTRIES_UPPER_BOUND = 10_000_000
 
@@ -43,7 +43,7 @@ class ArchiveSummary(BaseModel):
     """Metadata for one logical dar archive and its slice files."""
 
     name: str = Field(description="Archive base name without the slice suffix.")
-    definition: str = Field(
+    backup_definition: str = Field(
         description="Backup definition parsed from the archive name."
     )
     backup_type: BackupType = Field(description="Archive type: FULL, DIFF, or INCR.")
@@ -80,7 +80,7 @@ class _ArchiveGroup:
     """Accumulator for slice metadata while scanning a backup directory."""
 
     name: str
-    definition: str
+    backup_definition: str
     backup_type: str
     date: dt.date
     slice_numbers: set[int] = field(default_factory=set)
@@ -105,25 +105,25 @@ def _validate_offset(offset: int) -> int:
     return offset
 
 
-def _validate_definition(definition: str | None) -> str | None:
-    """Validate the optional definition filter as a plain, non-path value."""
-    if definition is None:
+def _validate_backup_definition(backup_definition: str | None) -> str | None:
+    """Validate the optional backup definition filter as a plain, non-path value."""
+    if backup_definition is None:
         return None
-    if not isinstance(definition, str):
-        raise TypeError("definition must be a string")
-    if not definition.strip():
-        raise ValueError("definition must not be empty")
-    if len(definition) > MAX_DEFINITION_LENGTH:
+    if not isinstance(backup_definition, str):
+        raise TypeError("backup_definition must be a string")
+    if not backup_definition.strip():
+        raise ValueError("backup_definition must not be empty")
+    if len(backup_definition) > MAX_BACKUP_DEFINITION_LENGTH:
         raise ValueError(
-            f"definition must be at most {MAX_DEFINITION_LENGTH} characters"
+            f"backup_definition must be at most {MAX_BACKUP_DEFINITION_LENGTH} characters"
         )
-    if "\x00" in definition:
-        raise ValueError("definition contains invalid characters")
-    if "/" in definition or "\\" in definition:
-        raise ValueError("definition must not contain path separators")
-    if definition in (".", ".."):
-        raise ValueError("definition must not be a path component")
-    return definition
+    if "\x00" in backup_definition:
+        raise ValueError("backup_definition contains invalid characters")
+    if "/" in backup_definition or "\\" in backup_definition:
+        raise ValueError("backup_definition must not contain path separators")
+    if backup_definition in (".", ".."):
+        raise ValueError("backup_definition must not be a path component")
+    return backup_definition
 
 
 def _normalize_backup_type(backup_type: str | None) -> str | None:
@@ -169,7 +169,7 @@ def _is_complete(slice_numbers: set[int]) -> bool:
 def discover_archives(
     backup_dir: str | os.PathLike[str],
     *,
-    definition: str | None = None,
+    backup_definition: str | None = None,
     backup_type: str | None = None,
     limit: int = 20,
     offset: int = 0,
@@ -179,7 +179,7 @@ def discover_archives(
 
     Args:
         backup_dir: Directory containing dar archive slices.
-        definition: Optional backup definition filter matched exactly.
+        backup_definition: Optional backup definition filter matched exactly.
         backup_type: Optional archive type filter (FULL, DIFF, or INCR).
         limit: Maximum number of archives to return; must be 1 through 100.
         offset: Number of sorted archives to skip; must be >= 0.
@@ -190,14 +190,14 @@ def discover_archives(
         A paginated ArchiveListing sorted by newest archive date first.
 
     Raises:
-        ValueError: If limit, offset, definition, backup_type, or max_entries
+        ValueError: If limit, offset, backup_definition, backup_type, or max_entries
             is invalid.
         ArchiveListingError: If backup_dir is not an existing directory or the
             directory entry limit is exceeded.
     """
     limit = _validate_limit(limit)
     offset = _validate_offset(offset)
-    definition = _validate_definition(definition)
+    backup_definition = _validate_backup_definition(backup_definition)
     backup_type = _normalize_backup_type(backup_type)
     max_entries = _validate_max_entries(max_entries)
     directory = _coerce_backup_dir(backup_dir)
@@ -233,9 +233,12 @@ def discover_archives(
             if archive_match is None:
                 continue
 
-            parsed_definition = archive_match.group("definition")
+            parsed_backup_definition = archive_match.group("backup_definition")
             parsed_type = archive_match.group("backup_type")
-            if definition is not None and parsed_definition != definition:
+            if (
+                backup_definition is not None
+                and parsed_backup_definition != backup_definition
+            ):
                 continue
             if backup_type is not None and parsed_type != backup_type:
                 continue
@@ -271,7 +274,7 @@ def discover_archives(
             if group is None:
                 group = _ArchiveGroup(
                     name=base_name,
-                    definition=parsed_definition,
+                    backup_definition=parsed_backup_definition,
                     backup_type=parsed_type,
                     date=archive_date,
                 )
@@ -290,7 +293,7 @@ def discover_archives(
     summaries = [
         ArchiveSummary(
             name=group.name,
-            definition=group.definition,
+            backup_definition=group.backup_definition,
             backup_type=group.backup_type,
             date=group.date,
             slice_count=len(group.slice_numbers),
@@ -302,7 +305,7 @@ def discover_archives(
     summaries.sort(
         key=lambda summary: (
             -summary.date.toordinal(),
-            summary.definition,
+            summary.backup_definition,
             _BACKUP_TYPE_ORDER[summary.backup_type],
         )
     )

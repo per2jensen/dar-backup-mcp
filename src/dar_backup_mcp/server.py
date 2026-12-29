@@ -21,11 +21,21 @@ from dar_backup_mcp.archives import (
     discover_archives,
 )
 from dar_backup_mcp.config import CONFIG_FILE_ENV_VAR, ConfigError, load_config
+from dar_backup_mcp.definitions import list_backup_definition_names
 
 MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
 DEBUG_TOOLS_ENV_VAR = "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS"
 
-mcp = MCPServer("dar-backup", version="0.1.0")
+mcp = MCPServer(
+    "dar-backup",
+    version="0.1.0",
+    instructions=(
+        "Use this server to inspect Disk Archive (dar) backups managed by "
+        "dar-backup. Each backup definition produces archives named "
+        "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>; use list_archives "
+        "with backup_definition and backup_type filters."
+    ),
+)
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -41,6 +51,18 @@ def _debug_tools_enabled() -> bool:
         "true",
         "yes",
     )
+
+
+@mcp.resource(
+    uri="dar://backup-definitions",
+    name="configured backup definitions",
+    description="Names of configured dar-backup backup definitions.",
+    mime_type="application/json",
+)
+async def backup_definitions_resource() -> list[str]:
+    """Return configured backup definition names from BACKUP.D_DIR."""
+    config = load_config()
+    return list_backup_definition_names(config.backup_d_dir)
 
 
 if _debug_tools_enabled():
@@ -68,7 +90,7 @@ if _debug_tools_enabled():
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 async def list_archives(
-    definition: Annotated[
+    backup_definition: Annotated[
         str | None,
         Field(
             description="Only return archives for this backup definition.",
@@ -94,7 +116,7 @@ async def list_archives(
     return await asyncio.to_thread(
         discover_archives,
         config.backup_dir,
-        definition=definition,
+        backup_definition=backup_definition,
         backup_type=backup_type,
         limit=limit,
         offset=offset,

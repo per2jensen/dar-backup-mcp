@@ -52,19 +52,23 @@ def test_discover_archives_marks_gapped_slices_incomplete(tmp_path: Path) -> Non
     assert listing.archives[0].complete is False
 
 
-def test_discover_archives_filters_by_definition_and_type(tmp_path: Path) -> None:
-    """Definition and backup type filters must restrict the returned archives."""
+def test_discover_archives_filters_by_backup_definition_and_type(
+    tmp_path: Path,
+) -> None:
+    """Backup definition and backup type filters must restrict the returned archives."""
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
     _write_slice(backup_dir, "media_FULL_2026-01-01", 1)
     _write_slice(backup_dir, "media_DIFF_2026-01-02", 1)
     _write_slice(backup_dir, "docs_FULL_2026-01-01", 1)
 
-    media = discover_archives(backup_dir, definition="media")
-    docs_full = discover_archives(backup_dir, definition="docs", backup_type="full")
+    media = discover_archives(backup_dir, backup_definition="media")
+    docs_full = discover_archives(
+        backup_dir, backup_definition="docs", backup_type="full"
+    )
 
     assert media.total_count == 2
-    assert {archive.definition for archive in media.archives} == {"media"}
+    assert {archive.backup_definition for archive in media.archives} == {"media"}
     assert docs_full.total_count == 1
     assert docs_full.archives[0].name == "docs_FULL_2026-01-01"
 
@@ -107,38 +111,44 @@ def test_discover_archives_rejects_negative_offset(tmp_path: Path) -> None:
         discover_archives(backup_dir, offset=-1)
 
 
-@pytest.mark.parametrize("definition", ["", "   ", "/etc", "../media", "media/../x"])
-def test_discover_archives_rejects_invalid_definition(
-    tmp_path: Path, definition: str
+@pytest.mark.parametrize(
+    "backup_definition", ["", "   ", "/etc", "../media", "media/../x"]
+)
+def test_discover_archives_rejects_invalid_backup_definition(
+    tmp_path: Path, backup_definition: str
 ) -> None:
-    """Path-like or empty definition filters must be rejected."""
+    """Path-like or empty backup definition filters must be rejected."""
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
 
-    with pytest.raises(ValueError, match="definition"):
-        discover_archives(backup_dir, definition=definition)
+    with pytest.raises(ValueError, match="backup_definition"):
+        discover_archives(backup_dir, backup_definition=backup_definition)
 
 
-def test_discover_archives_accepts_definition_at_max_length(tmp_path: Path) -> None:
-    """A definition of exactly 30 characters must be accepted."""
+def test_discover_archives_accepts_backup_definition_at_max_length(
+    tmp_path: Path,
+) -> None:
+    """A backup definition of exactly 30 characters must be accepted."""
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
-    definition = "d" * 30
-    _write_slice(backup_dir, f"{definition}_FULL_2026-01-01", 1)
+    backup_definition = "d" * 30
+    _write_slice(backup_dir, f"{backup_definition}_FULL_2026-01-01", 1)
 
-    listing = discover_archives(backup_dir, definition=definition)
+    listing = discover_archives(backup_dir, backup_definition=backup_definition)
 
     assert listing.total_count == 1
-    assert listing.archives[0].definition == definition
+    assert listing.archives[0].backup_definition == backup_definition
 
 
-def test_discover_archives_rejects_definition_over_max_length(tmp_path: Path) -> None:
-    """A definition longer than 30 characters must be rejected."""
+def test_discover_archives_rejects_backup_definition_over_max_length(
+    tmp_path: Path,
+) -> None:
+    """A backup definition longer than 30 characters must be rejected."""
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
 
-    with pytest.raises(ValueError, match="definition"):
-        discover_archives(backup_dir, definition="d" * 31)
+    with pytest.raises(ValueError, match="backup_definition"):
+        discover_archives(backup_dir, backup_definition="d" * 31)
 
 
 def test_discover_archives_ignores_symlinked_slices(tmp_path: Path) -> None:
@@ -170,8 +180,10 @@ def test_discover_archives_does_not_double_count_duplicate_slices(
     assert listing.archives[0].total_size_bytes == 100
 
 
-def test_discover_archives_parses_definition_containing_dot(tmp_path: Path) -> None:
-    """A definition name containing a dot must still parse to the correct name."""
+def test_discover_archives_parses_backup_definition_containing_dot(
+    tmp_path: Path,
+) -> None:
+    """A backup definition name containing a dot must still parse correctly."""
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
     _write_slice(backup_dir, "home.2026_FULL_2026-01-01", 1)
@@ -179,7 +191,7 @@ def test_discover_archives_parses_definition_containing_dot(tmp_path: Path) -> N
     listing = discover_archives(backup_dir)
 
     assert listing.total_count == 1
-    assert listing.archives[0].definition == "home.2026"
+    assert listing.archives[0].backup_definition == "home.2026"
 
 
 def test_discover_archives_rejects_directory_entry_limit_exceeded(

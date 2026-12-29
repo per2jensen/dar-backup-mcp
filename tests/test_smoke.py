@@ -107,6 +107,7 @@ async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
             "name": "dar-backup",
             "version": "0.1.0",
         }
+        assert "backup definition" in init_data["result"]["instructions"]
 
         session_headers = headers
 
@@ -302,7 +303,7 @@ async def test_list_archives_tool_end_to_end(
     assert content["truncated"] is False
     assert "backup_dir" not in content
     assert content["archives"][0]["name"] == "media_FULL_2026-01-01"
-    assert content["archives"][0]["definition"] == "media"
+    assert content["archives"][0]["backup_definition"] == "media"
     assert content["archives"][0]["slice_count"] == 2
     assert content["archives"][0]["complete"] is True
     assert content["archives"][0]["total_size_bytes"] == 150

@@ -19,13 +19,16 @@ or see the included `LICENSE` file.
 ### Added
 
 - `list_archives` MCP tool that lists DAR archives from the configured
-  `BACKUP_DIR` with definition and backup type filters plus offset and limit
-  pagination.
+  `BACKUP_DIR` with backup definition and backup type filters plus offset and
+  limit pagination.
 - `--config-file`, `--host`, and `--port` CLI flags for the server entrypoint.
+- Server-level `instructions` for agent discovery.
+- `dar://backup-definitions` read-only resource listing configured backup
+  definitions from `BACKUP.D_DIR`.
 
 ### Security
 
-- Reject `definition` filters longer than 30 characters.
+- Reject backup definition filters longer than 30 characters.
 - Cap per-call directory scanning with `DAR_BACKUP_MCP_MAX_DIR_ENTRIES`
   (default 100000).
 - Stop following symlinks when scanning `BACKUP_DIR`.
@@ -43,6 +46,11 @@ or see the included `LICENSE` file.
 - Reuse the module-level ASGI app in `main()` instead of instantiating it
   twice.
 - Annotate `ping` as read-only.
+
+### Changed
+
+- Rename the `list_archives` input parameter and result field from `definition`
+  to `backup_definition`.
 
 ### Documentation
 
