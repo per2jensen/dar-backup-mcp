@@ -38,6 +38,22 @@ def test_discover_archives_groups_slices_and_sorts_newest_first(tmp_path: Path) 
     assert full.complete is True
 
 
+def test_discover_archives_skips_impossible_dates_and_slice_zero(
+    tmp_path: Path,
+) -> None:
+    """Impossible calendar dates and zero-numbered slices must be ignored."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    _write_slice(backup_dir, "media_FULL_2026-01-02", 1)
+    _write_slice(backup_dir, "media_FULL_2026-02-30", 1)
+    _write_slice(backup_dir, "media_FULL_2026-01-01", 0)
+
+    listing = discover_archives(backup_dir)
+
+    assert listing.total_count == 1
+    assert [archive.name for archive in listing.archives] == ["media_FULL_2026-01-02"]
+
+
 def test_discover_archives_marks_gapped_slices_incomplete(tmp_path: Path) -> None:
     """An archive missing a middle slice must be reported as incomplete."""
     backup_dir = tmp_path / "backups"

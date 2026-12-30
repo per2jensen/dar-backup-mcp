@@ -65,6 +65,8 @@ or see the included `LICENSE` file.
   backup-definition listings.
 - Give read-only tools complete MCP annotations for idempotency and closed-world
   scope.
+- Expand tests for DNS-rebinding host allowlists, impossible archive names,
+  MCP handshake reuse, and clean CLI stderr output.
 
 ### Documentation
 

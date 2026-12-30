@@ -6,6 +6,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,12 +26,114 @@ def _get_free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _parse_sse_data(body: str) -> dict:
+def _parse_sse_data(body: str) -> dict[str, Any]:
     """Extract JSON payload from the first SSE `data:` line."""
     for line in body.splitlines():
         if line.startswith("data: "):
             return json.loads(line.removeprefix("data: "))
     raise AssertionError(f"No SSE data line found in response:\n{body}")
+
+
+def _initialize_payload(client_name: str) -> dict[str, Any]:
+    """Build a valid MCP initialize JSON-RPC payload."""
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {
+                "name": client_name,
+                "version": "0.1.0",
+            },
+        },
+    }
+
+
+async def _initialize_mcp_session(
+    client: httpx2.AsyncClient,
+    url: str,
+    *,
+    client_name: str = "pytest-tool",
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Initialize an MCP HTTP/2 session and acknowledge initialization."""
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    init_resp = await client.post(
+        url,
+        headers=headers,
+        json=_initialize_payload(client_name),
+    )
+    assert init_resp.status_code == 200
+    assert init_resp.http_version == "HTTP/2"
+
+    notif_resp = await client.post(
+        url,
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        },
+    )
+    assert notif_resp.status_code in (200, 202, 204)
+    return headers, _parse_sse_data(init_resp.text)
+
+
+async def _call_mcp_tool(
+    client: httpx2.AsyncClient,
+    url: str,
+    name: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Initialize an MCP session and call one non-streaming tool."""
+    session_headers, _ = await _initialize_mcp_session(client, url)
+    tool_resp = await client.post(
+        url,
+        headers=session_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+            },
+        },
+    )
+    assert tool_resp.status_code == 200
+    assert tool_resp.http_version == "HTTP/2"
+
+    tool_data = _parse_sse_data(tool_resp.text)
+    assert tool_data["id"] == 2
+    assert tool_data["result"]["isError"] is False
+    return tool_data["result"]
+
+
+@asynccontextmanager
+async def _serve_http2_app(app: Any) -> AsyncIterator[str]:
+    """Run an MCP ASGI app over HTTP/2 (h2c) on a free loopback port."""
+    port = _get_free_port()
+    config = Config()
+    config.bind = [f"127.0.0.1:{port}"]
+    config.loglevel = "WARNING"
+
+    shutdown_event = asyncio.Event()
+    # Starlette is a valid runtime ASGI app, but Hypercorn's Framework alias
+    # uses incompatible TypedDict scope annotations for structural checking.
+    server_task = asyncio.create_task(
+        serve(cast(Framework, app), config, shutdown_trigger=shutdown_event.wait)
+    )
+
+    await asyncio.sleep(0.05)
+
+    try:
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        shutdown_event.set()
+        await server_task
 
 
 def test_create_app_exposes_mcp_route() -> None:
@@ -97,80 +200,59 @@ async def test_list_archives_tool_validates_inputs_before_config(
 @pytest.fixture
 async def http2_server_url() -> AsyncIterator[str]:
     """Run a fresh dar-backup-mcp ASGI app over HTTP/2 (h2c) per test."""
-    port = _get_free_port()
-    config = Config()
-    config.bind = [f"127.0.0.1:{port}"]
-    config.loglevel = "WARNING"
+    async with _serve_http2_app(create_app()) as url:
+        yield url
 
-    # Build a fresh Starlette/StreamableHTTP app so its lifespan starts cleanly per test
-    test_app = mcp.streamable_http_app(stateless_http=True)
 
-    shutdown_event = asyncio.Event()
-    # Starlette is a valid runtime ASGI app, but Hypercorn's Framework alias
-    # uses incompatible TypedDict scope annotations for structural checking.
-    server_task = asyncio.create_task(
-        serve(cast(Framework, test_app), config, shutdown_trigger=shutdown_event.wait)
-    )
+@pytest.mark.anyio
+async def test_mcp_allowed_hosts_enforces_dns_rebinding_protection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Configured external Host headers must pass while unknown hosts return 421."""
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "allowed.example")
+    base_headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
 
-    await asyncio.sleep(0.05)
+    async with (
+        _serve_http2_app(create_app()) as url,
+        httpx2.AsyncClient(http1=False, http2=True) as client,
+    ):
+        allowed_resp = await client.post(
+            url,
+            headers={**base_headers, "Host": "allowed.example"},
+            json=_initialize_payload("pytest-allowed-host"),
+        )
+        denied_resp = await client.post(
+            url,
+            headers={**base_headers, "Host": "evil.example"},
+            json=_initialize_payload("pytest-denied-host"),
+        )
 
-    try:
-        yield f"http://127.0.0.1:{port}/mcp"
-    finally:
-        shutdown_event.set()
-        await server_task
+    assert allowed_resp.status_code == 200
+    assert allowed_resp.http_version == "HTTP/2"
+    assert denied_resp.status_code == 421
+    assert denied_resp.text == "Invalid Host header"
 
 
 @pytest.mark.anyio
 async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
     """Replicate the 3-step HTTP/2 MCP handshake and call the `ping` tool."""
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-
     # http1=False + http2=True forces HTTP/2 prior knowledge (h2c) over plain HTTP
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
-        # 1. Initialize and extract mcp-session-id
-        init_payload = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "pytest-http2",
-                    "version": "0.1.0",
-                },
-            },
-        }
-        init_resp = await client.post(
-            http2_server_url, headers=headers, json=init_payload
+        session_headers, init_data = await _initialize_mcp_session(
+            client,
+            http2_server_url,
+            client_name="pytest-http2",
         )
-        assert init_resp.status_code == 200
-        assert init_resp.http_version == "HTTP/2"
-
-        init_data = _parse_sse_data(init_resp.text)
         assert init_data["result"]["serverInfo"] == {
             "name": "dar-backup",
             "version": "0.1.0",
         }
         assert "backup definition" in init_data["result"]["instructions"]
 
-        session_headers = headers
-
-        # 2. Send notifications/initialized
-        notif_payload = {
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-        }
-        notif_resp = await client.post(
-            http2_server_url, headers=session_headers, json=notif_payload
-        )
-        assert notif_resp.status_code in (200, 202, 204)
-
-        # 3. Call the `ping` tool
+        # Call the `ping` tool after completing the handshake.
         ping_payload = {
             "jsonrpc": "2.0",
             "id": 2,
@@ -196,37 +278,14 @@ async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
 @pytest.mark.anyio
 async def test_server_http2_incremental_streaming(http2_server_url: str) -> None:
     """Prove multiple HTTP/2 DATA frames stream incrementally before completion."""
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
-        # 1. Initialize session
-        await client.post(
+        session_headers, _ = await _initialize_mcp_session(
+            client,
             http2_server_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": {"name": "pytest-stream", "version": "0.1.0"},
-                },
-            },
-        )
-        session_headers = headers
-
-        # 2. Acknowledge initialization
-        await client.post(
-            http2_server_url,
-            headers=session_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            client_name="pytest-stream",
         )
 
-        # 3. Stream `stream_test` (3 steps * 0.15s = ~0.45s total)
+        # Stream `stream_test` (3 steps * 0.15s = ~0.45s total)
         events: list[tuple[float, dict]] = []
         start = time.monotonic()
 
@@ -299,54 +358,15 @@ async def test_list_archives_tool_end_to_end(
     )
     monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
 
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
-        await client.post(
+        list_result = await _call_mcp_tool(
+            client,
             http2_server_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": {"name": "pytest-list", "version": "0.1.0"},
-                },
-            },
-        )
-        session_headers = headers
-
-        await client.post(
-            http2_server_url,
-            headers=session_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            "list_archives",
+            {"limit": 10},
         )
 
-        list_resp = await client.post(
-            http2_server_url,
-            headers=session_headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "list_archives",
-                    "arguments": {"limit": 10},
-                },
-            },
-        )
-
-    assert list_resp.status_code == 200
-    list_data = _parse_sse_data(list_resp.text)
-    assert list_data["id"] == 2
-    assert list_data["result"]["isError"] is False
-
-    content = list_data["result"]["structuredContent"]
+    content = list_result["structuredContent"]
     assert content["total_count"] == 1
     assert content["returned_count"] == 1
     assert content["truncated"] is False
@@ -379,54 +399,15 @@ async def test_list_backup_definitions_tool_end_to_end(
     )
     monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
 
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-
     async with httpx2.AsyncClient(http1=False, http2=True) as client:
-        await client.post(
+        definitions_result = await _call_mcp_tool(
+            client,
             http2_server_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": {"name": "pytest-definitions", "version": "0.1.0"},
-                },
-            },
-        )
-        session_headers = headers
-
-        await client.post(
-            http2_server_url,
-            headers=session_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            "list_backup_definitions",
+            {"limit": 2},
         )
 
-        definitions_resp = await client.post(
-            http2_server_url,
-            headers=session_headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "list_backup_definitions",
-                    "arguments": {"limit": 2},
-                },
-            },
-        )
-
-    assert definitions_resp.status_code == 200
-    definitions_data = _parse_sse_data(definitions_resp.text)
-    assert definitions_data["id"] == 2
-    assert definitions_data["result"]["isError"] is False
-
-    content = definitions_data["result"]["structuredContent"]
+    content = definitions_result["structuredContent"]
     assert content == {
         "backup_definitions": ["documents", "media-files"],
         "total_count": 3,
