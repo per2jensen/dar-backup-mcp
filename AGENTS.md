@@ -38,6 +38,9 @@ https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
 - **Dev commands**:
   - Run tests: `pytest`
   - Lint & format check (if configured): `ruff check .`
+  - Format check: `uv run ruff format --check .`
+  - Type check: `uv run mypy .`
+  - Full pre-commit gate: `pre-commit run --all-files`
 
 # License, author, project and LICENSE note
 
@@ -89,7 +92,9 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 ### Tool Contracts, Discovery & Docstrings
 - Treat `@mcp.tool()` function names, parameter names, types, and descriptions as public API contracts for MCP Hosts and LLMs.
 - Every `@mcp.tool()` function must declare explicit `ToolAnnotations` (`readOnlyHint=True` for metric queries; `destructiveHint=True` for backup-definition CRUD or remote `dar-backup` execution).
+- Every `@mcp.tool()` function must declare explicit `ToolAnnotations` using snake_case Python fields (`ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)` for read-only queries; `ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False)` for backup-definition CRUD or remote `dar-backup` execution).
 - Parameter descriptions must use `Annotated[..., Field(description=...)]` whenever constraints, formats (e.g., ISO-8601 dates), or valid ranges are non-obvious.
+
 - **Docstring separation**: Keep standard Google-style docstrings (`Args`, `Returns`, `Raises`) on internal helper functions/classes, while giving `@mcp.tool()` functions an explicit `description=...` argument (or concise LLM-facing docstring) so internal Python exception details do not bloat the LLM prompt.
 
 ### Bounded Output & Pagination
@@ -111,11 +116,13 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 - Read-only metric tools must open SQLite using read-only URI mode (`sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)`).
 - Always use parameterized SQL queries (`?`); never format or concatenate tool arguments into SQL strings.
 - For backup-definition CRUD and `dar-backup` execution, resolve paths with `Path.resolve()` and verify they stay strictly inside configured base directories before reading or writing.
+- Directory scans (`os.scandir`) must pass `follow_symlinks=False` to both `is_file()` and `stat()`, enforce a configurable entry scan cap (`DAR_BACKUP_MCP_MAX_DIR_ENTRIES`), and skip hidden (`.`) and editor backup/swap (`~`, `.swp`) entries when listing user-facing names.
 - Never invoke shell interpolation (`shell=True`) when running `dar-backup` or `dar` subprocesses; pass explicit argument lists (`list[str]`).
 
 ### Transport & Stdout Hygiene
 - Never print or log to `stdout`; all `logging` handlers must write to `stderr` or `journald` so `stdout` remains clean if `stdio` transport is used alongside `streamable-http`.
 - Keep MCP tool handlers stateless across requests; open and close database connections per call.
+- Offload all blocking filesystem, config-loading (`load_config()`), and SQLite I/O inside `async` tools and resources to worker threads via `await asyncio.to_thread(...)` so the event loop is never blocked.
 
 ## Python Code Style
 
@@ -153,6 +160,7 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 
 - Validate all inputs against the declared type, nullability, range, and emptiness contract.
 - Raise `ValueError` for bad inputs with a descriptive message
+- Define validation bounds and length constants once in the domain module and import them into `server.py` `Field(...)` annotations rather than duplicating magic numbers.
 
 ### Testing
 
@@ -160,6 +168,7 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 - Positive and negative test cases to prove added/modified/deleted functionality.
 - In each test's docstring, explain in easy-to-understand prose what the goal of the test is.
 - For MCP tools, test both direct function validation (`ValueError` on bad inputs, out-of-range limits, path traversal) and end-to-end tool invocation through the MCP server/client session.
+- Verify `ToolAnnotations` via `mcp.list_tools()`, assert internal directories (`BACKUP_DIR`, `BACKUP.D_DIR`) never appear in tool responses, and test `MCP_ALLOWED_HOSTS` / DNS rebinding protection whenever transport or server startup code changes.
 
 ### Logging
 

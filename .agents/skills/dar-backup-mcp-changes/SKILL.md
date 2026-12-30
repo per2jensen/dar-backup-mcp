@@ -3,15 +3,17 @@ SPDX-FileCopyrightText: 2021-2027 Per Jensen
 SPDX-License-Identifier: GPL-3.0-or-later
 
 This file is part of dar-backup-mcp:
-https://github.com
+https://github.com/per2jensen/dar-backup-mcp
 
 License terms and warranty disclaimer:
-https://github.com
+https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
 -->
 
 ---
+
 name: dar-backup-mcp-changes
 description: Use for every task in any checkout or worktree of the dar-backup-mcp repository, including MCP tools, resources, transport/server config, deployment templates, tests, documentation, and changelog updates. Skip it for unrelated repositories.
+
 ---
 
 1. **Receive Request**: Get a request from the user owning the local repo.
@@ -26,9 +28,9 @@ description: Use for every task in any checkout or worktree of the dar-backup-mc
    - Valid tool execution and end-to-end MCP session invocation.
    - Rejection (`ValueError`) of bad inputs, out-of-range `limit` values, SQL injection attempts, and out-of-bounds paths.
    - Verification that no secrets or `stdout` writes leak during execution.
+   - Clean passes for `uv run pytest -v`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy .`, and `pre-commit run --all-files`.
 6. **Update Documentation**: Update `README.md`, deployment examples, and tool descriptions/docstrings so behavior and CLI/env options are unambiguous. Ensure the SPDX license block is present at the top of all new files.
 7. **Update Changelog**: Add entries to `<repo>/Changelog.md`.
-
 
 # MCP-Specific Guardrails
 
@@ -41,6 +43,9 @@ description: Use for every task in any checkout or worktree of the dar-backup-mc
 - **Tool Annotations & Blast Radius:**
   - Tag read-only tools with `ToolAnnotations(readOnlyHint=True)`.
   - Tag definition-modifying or backup-executing tools with `ToolAnnotations(destructiveHint=True)` and enforce path allowlists / non-root execution constraints.
+  - Tag read-only tools with `ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)`.
+  - Tag definition-modifying or backup-executing tools with `ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False)` and enforce path allowlists / non-root execution constraints.
+
 - **Transport & Logging Discipline:**
   - Never write logs or diagnostics to `stdout` (keep `stdout` clean for MCP protocol framing if `stdio` is ever used alongside `streamable-http`); configure `logging` to `stderr` or `journald`.
   - Include `-h` / `--help` on the server CLI entrypoint to display host, port, transport, and DB/config path flags.
