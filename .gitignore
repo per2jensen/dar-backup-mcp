@@ -14,3 +14,4 @@ doc/*LOCAL*
 .agents/plans/*
 
 build-deploy.sh
+!scripts/build-deploy.sh
