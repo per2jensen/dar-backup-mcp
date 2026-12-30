@@ -194,6 +194,22 @@ def test_discover_archives_parses_backup_definition_containing_dot(
     assert listing.archives[0].backup_definition == "home.2026"
 
 
+def test_discover_archives_parses_definition_with_underscores_and_type_tokens(
+    tmp_path: Path,
+) -> None:
+    """The final archive type/date suffix must be parsed after type-like name text."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    definition = "my_FULL_server_INCR_team"
+    _write_slice(backup_dir, f"{definition}_FULL_2026-12-30", 1)
+
+    listing = discover_archives(backup_dir, backup_definition=definition)
+
+    assert listing.total_count == 1
+    assert listing.archives[0].backup_definition == definition
+    assert listing.archives[0].backup_type == "FULL"
+
+
 def test_discover_archives_rejects_directory_entry_limit_exceeded(
     tmp_path: Path,
 ) -> None:

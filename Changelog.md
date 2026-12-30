@@ -21,6 +21,8 @@ or see the included `LICENSE` file.
 - `list_archives` MCP tool that lists DAR archives from the configured
   `BACKUP_DIR` with backup definition and backup type filters plus offset and
   limit pagination.
+- Read-only `list_backup_definitions` MCP tool that lists configured backup
+  definitions from `BACKUP.D_DIR` with offset and limit pagination.
 - `--config-file`, `--host`, and `--port` CLI flags for the server entrypoint.
 - Server-level `instructions` for agent discovery.
 - `dar://backup-definitions` read-only resource listing configured backup
@@ -41,6 +43,8 @@ or see the included `LICENSE` file.
 - Parse `DAR_BACKUP_MCP_PORT` inside `main()` with clean errors.
 - Add HAProxy `mcp-session-id` stickiness guidance.
 - Detect duplicate normalized slice numbers in `list_archives`.
+- Exclude symlinks, hidden files, and editor backup or swap files from
+  `BACKUP.D_DIR` listings.
 - Use `RawConfigParser` to avoid `%` interpolation in configured paths.
 - Switch `create_app()` to `stateless_http=True`.
 - Reuse the module-level ASGI app in `main()` instead of instantiating it
@@ -53,6 +57,14 @@ or see the included `LICENSE` file.
   to `backup_definition`.
 - Fix mypy errors in archive type propagation, HTTP/2 smoke-test ASGI typing,
   and resource result narrowing.
+- Run backup-definition configuration and directory reads in a worker thread so
+  they do not block the MCP event loop.
+- Run `list_archives` configuration loading inside its worker thread and
+  validate inputs before filesystem access.
+- Share pagination and directory-entry validation constants across archive and
+  backup-definition listings.
+- Give read-only tools complete MCP annotations for idempotency and closed-world
+  scope.
 
 ### Documentation
 

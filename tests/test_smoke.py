@@ -7,7 +7,7 @@ import socket
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -15,7 +15,8 @@ from hypercorn.asyncio import serve
 from hypercorn.config import Config
 from hypercorn.typing import Framework
 
-from dar_backup_mcp.server import create_app, mcp
+from dar_backup_mcp.archives import MAX_BACKUP_DEFINITION_LENGTH
+from dar_backup_mcp.server import create_app, list_archives, mcp
 
 
 def _get_free_port() -> int:
@@ -39,14 +40,58 @@ def test_create_app_exposes_mcp_route() -> None:
     assert any(getattr(route, "path", None) == "/mcp" for route in app.routes)
 
 
+@pytest.mark.parametrize(
+    "tool_name",
+    ["ping", "stream_test", "list_backup_definitions", "list_archives"],
+)
 @pytest.mark.anyio
-async def test_ping_is_annotated_read_only() -> None:
-    """The ping tool must advertise read_only_hint to MCP clients."""
+async def test_read_only_tools_advertise_complete_annotations(
+    tool_name: str,
+) -> None:
+    """Read-only tools must advertise complete safety and scope hints."""
     tools = await mcp.list_tools()
-    ping = next(tool for tool in tools if tool.name == "ping")
+    tool = next(item for item in tools if item.name == tool_name)
 
-    assert ping.annotations is not None
-    assert ping.annotations.read_only_hint is True
+    assert tool.annotations is not None
+    assert tool.annotations.read_only_hint is True
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.open_world_hint is False
+
+
+@pytest.mark.anyio
+async def test_list_archives_schema_uses_shared_definition_length() -> None:
+    """The tool schema must use the same definition-length constant as validation."""
+    tools = await mcp.list_tools()
+    tool = next(item for item in tools if item.name == "list_archives")
+    definition_schema = tool.input_schema["properties"]["backup_definition"]
+
+    assert definition_schema["anyOf"][0]["maxLength"] == MAX_BACKUP_DEFINITION_LENGTH
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_message"),
+    [
+        ({"limit": 0}, "limit"),
+        ({"offset": -1}, "offset"),
+        ({"backup_definition": "../media"}, "backup_definition"),
+        ({"backup_type": "HOURLY"}, "backup_type"),
+    ],
+)
+@pytest.mark.anyio
+async def test_list_archives_tool_validates_inputs_before_config(
+    kwargs: dict[str, Any],
+    expected_message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Invalid direct tool inputs must fail before loading configuration."""
+    monkeypatch.setenv(
+        "DAR_BACKUP_MCP_CONFIG_FILE",
+        str(tmp_path / "missing-dar-backup.conf"),
+    )
+
+    with pytest.raises(ValueError, match=expected_message):
+        await list_archives(**kwargs)
 
 
 @pytest.fixture
@@ -311,3 +356,83 @@ async def test_list_archives_tool_end_to_end(
     assert content["archives"][0]["slice_count"] == 2
     assert content["archives"][0]["complete"] is True
     assert content["archives"][0]["total_size_bytes"] == 150
+
+
+@pytest.mark.anyio
+async def test_list_backup_definitions_tool_end_to_end(
+    http2_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call the bounded definitions tool over HTTP/2 and assert truncation metadata."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    backup_d_dir = tmp_path / "backup.d"
+    backup_d_dir.mkdir()
+    (backup_d_dir / "documents").write_text("")
+    (backup_d_dir / "media-files").write_text("")
+    (backup_d_dir / "system").write_text("")
+    (backup_d_dir / ".gitkeep").write_text("")
+    (backup_d_dir / "documents~").write_text("")
+
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(
+        f"[DIRECTORIES]\nBACKUP_DIR = {backup_dir}\nBACKUP.D_DIR = {backup_d_dir}\n"
+    )
+    monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
+
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        await client.post(
+            http2_server_url,
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-definitions", "version": "0.1.0"},
+                },
+            },
+        )
+        session_headers = headers
+
+        await client.post(
+            http2_server_url,
+            headers=session_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+
+        definitions_resp = await client.post(
+            http2_server_url,
+            headers=session_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_backup_definitions",
+                    "arguments": {"limit": 2},
+                },
+            },
+        )
+
+    assert definitions_resp.status_code == 200
+    definitions_data = _parse_sse_data(definitions_resp.text)
+    assert definitions_data["id"] == 2
+    assert definitions_data["result"]["isError"] is False
+
+    content = definitions_data["result"]["structuredContent"]
+    assert content == {
+        "backup_definitions": ["documents", "media-files"],
+        "total_count": 3,
+        "returned_count": 2,
+        "limit": 2,
+        "offset": 0,
+        "next_offset": 2,
+        "truncated": True,
+    }

@@ -21,6 +21,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from dar_backup_mcp.validation import (
+    DEFAULT_LIST_LIMIT,
+    DEFAULT_MAX_DIR_ENTRIES,
+    validate_limit,
+    validate_max_entries,
+    validate_offset,
+)
+
 logger = logging.getLogger(__name__)
 
 BackupType = Literal["FULL", "DIFF", "INCR"]
@@ -31,8 +39,6 @@ _ARCHIVE_RE = re.compile(
 )
 _BACKUP_TYPE_ORDER: dict[BackupType, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
 MAX_BACKUP_DEFINITION_LENGTH = 30
-DEFAULT_MAX_DIR_ENTRIES = 100_000
-MAX_DIR_ENTRIES_UPPER_BOUND = 10_000_000
 
 
 class ArchiveListingError(RuntimeError):
@@ -85,24 +91,6 @@ class _ArchiveGroup:
     date: dt.date
     slice_numbers: set[int] = field(default_factory=set)
     total_size_bytes: int = 0
-
-
-def _validate_limit(limit: int) -> int:
-    """Validate the page-size limit and return it unchanged."""
-    if isinstance(limit, bool) or not isinstance(limit, int):
-        raise TypeError("limit must be an integer")
-    if not 1 <= limit <= 100:
-        raise ValueError("limit must be between 1 and 100")
-    return limit
-
-
-def _validate_offset(offset: int) -> int:
-    """Validate the page offset and return it unchanged."""
-    if isinstance(offset, bool) or not isinstance(offset, int):
-        raise TypeError("offset must be an integer")
-    if offset < 0:
-        raise ValueError("offset must be >= 0")
-    return offset
 
 
 def _validate_backup_definition(backup_definition: str | None) -> str | None:
@@ -158,6 +146,29 @@ def _normalize_backup_type(backup_type: str | None) -> BackupType | None:
     return _parse_backup_type(backup_type)
 
 
+def validate_archive_filters(
+    backup_definition: str | None,
+    backup_type: str | None,
+) -> tuple[str | None, BackupType | None]:
+    """Validate and normalize archive list filters before filesystem I/O.
+
+    Args:
+        backup_definition: Optional backup definition filter.
+        backup_type: Optional FULL, DIFF, or INCR filter.
+
+    Returns:
+        The validated backup definition and normalized backup type.
+
+    Raises:
+        TypeError: If either filter has an invalid runtime type.
+        ValueError: If either filter has an invalid value.
+    """
+    return (
+        _validate_backup_definition(backup_definition),
+        _normalize_backup_type(backup_type),
+    )
+
+
 def _coerce_backup_dir(backup_dir: str | os.PathLike[str]) -> Path:
     """Coerce a backup directory argument to an expanded Path."""
     if not isinstance(backup_dir, (str, os.PathLike)):
@@ -166,17 +177,6 @@ def _coerce_backup_dir(backup_dir: str | os.PathLike[str]) -> Path:
     if not str(raw).strip():
         raise ValueError("backup_dir must not be empty")
     return Path(os.path.expanduser(os.path.expandvars(str(raw))))
-
-
-def _validate_max_entries(max_entries: int) -> int:
-    """Validate the per-call directory entry limit and return it unchanged."""
-    if isinstance(max_entries, bool) or not isinstance(max_entries, int):
-        raise TypeError("max_entries must be an integer")
-    if not 1 <= max_entries <= MAX_DIR_ENTRIES_UPPER_BOUND:
-        raise ValueError(
-            f"max_entries must be between 1 and {MAX_DIR_ENTRIES_UPPER_BOUND}"
-        )
-    return max_entries
 
 
 def _is_complete(slice_numbers: set[int]) -> bool:
@@ -191,7 +191,7 @@ def discover_archives(
     *,
     backup_definition: str | None = None,
     backup_type: str | None = None,
-    limit: int = 20,
+    limit: int = DEFAULT_LIST_LIMIT,
     offset: int = 0,
     max_entries: int = DEFAULT_MAX_DIR_ENTRIES,
 ) -> ArchiveListing:
@@ -215,11 +215,13 @@ def discover_archives(
         ArchiveListingError: If backup_dir is not an existing directory or the
             directory entry limit is exceeded.
     """
-    limit = _validate_limit(limit)
-    offset = _validate_offset(offset)
-    backup_definition = _validate_backup_definition(backup_definition)
-    backup_type = _normalize_backup_type(backup_type)
-    max_entries = _validate_max_entries(max_entries)
+    limit = validate_limit(limit)
+    offset = validate_offset(offset)
+    backup_definition, backup_type = validate_archive_filters(
+        backup_definition,
+        backup_type,
+    )
+    max_entries = validate_max_entries(max_entries)
     directory = _coerce_backup_dir(backup_dir)
 
     if not directory.is_dir():

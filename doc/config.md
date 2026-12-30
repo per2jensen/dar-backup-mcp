@@ -34,7 +34,7 @@ When `--config-file` is supplied, the value is exported as
 | Section | Key | Required | Used by |
 | :--- | :--- | :--- | :--- |
 | `[DIRECTORIES]` | `BACKUP_DIR` | Yes | Directory scanned by `list_archives` for `.dar` archive slices. |
-| `[DIRECTORIES]` | `BACKUP.D_DIR` | No for `dar-backup-mcp` | Read now and reserved for later definition tools. `dar-backup` itself requires it. |
+| `[DIRECTORIES]` | `BACKUP.D_DIR` | No for `dar-backup-mcp` | Directory scanned by `list_backup_definitions` and `dar://backup-definitions`. `dar-backup` itself requires it. |
 
 Both paths support tilde expansion (`~`) and environment variables such as
 `$HOME`. Any other sections in the file are ignored by `dar-backup-mcp`, which
@@ -48,7 +48,7 @@ server.
 | `DAR_BACKUP_MCP_CONFIG_FILE` | `~/.config/dar-backup/dar-backup.conf` | Path to the `dar-backup.conf` file to load. |
 | `DAR_BACKUP_MCP_HOST` | `127.0.0.1` | Host interface the Hypercorn server binds to. |
 | `DAR_BACKUP_MCP_PORT` | `8000` | Port the Hypercorn server binds to. |
-| `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` call. |
+| `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` or backup-definition listing call. |
 | `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` | `0` | Set to `1`, `true`, or `yes` to register the `stream_test` tool. |
 | `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra `host[:port]` entries allowed by DNS rebinding protection. |
 

@@ -14,17 +14,34 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from dar_backup_mcp.archives import (
-    DEFAULT_MAX_DIR_ENTRIES,
-    MAX_DIR_ENTRIES_UPPER_BOUND,
+    MAX_BACKUP_DEFINITION_LENGTH,
     ArchiveListing,
     BackupType,
     discover_archives,
+    validate_archive_filters,
 )
 from dar_backup_mcp.config import CONFIG_FILE_ENV_VAR, ConfigError, load_config
-from dar_backup_mcp.definitions import list_backup_definition_names
+from dar_backup_mcp.definitions import (
+    BackupDefinitionsListing,
+    build_backup_definitions_listing,
+    list_backup_definition_names,
+)
+from dar_backup_mcp.validation import (
+    DEFAULT_LIST_LIMIT,
+    DEFAULT_MAX_DIR_ENTRIES,
+    MAX_DIR_ENTRIES_UPPER_BOUND,
+    MAX_LIST_LIMIT,
+    validate_limit,
+    validate_offset,
+)
 
 MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
 DEBUG_TOOLS_ENV_VAR = "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS"
+READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
 
 mcp = MCPServer(
     "dar-backup",
@@ -32,13 +49,14 @@ mcp = MCPServer(
     instructions=(
         "Use this server to inspect Disk Archive (dar) backups managed by "
         "dar-backup. Each backup definition produces archives named "
-        "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>; use list_archives "
+        "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>; use "
+        "list_backup_definitions to discover valid names, then list_archives "
         "with backup_definition and backup_type filters."
     ),
 )
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
 def ping() -> str:
     """Health check tool to verify MCP HTTP/2 connectivity."""
     return "pong"
@@ -53,6 +71,21 @@ def _debug_tools_enabled() -> bool:
     )
 
 
+def _read_backup_definitions_sync() -> list[str]:
+    """Load configuration and scan BACKUP.D_DIR from a worker thread."""
+    config = load_config()
+    max_entries = _resolve_max_dir_entries()
+    return list_backup_definition_names(
+        config.backup_d_dir,
+        max_entries=max_entries,
+    )
+
+
+async def _read_backup_definitions() -> list[str]:
+    """Read configured backup definitions without blocking the event loop."""
+    return await asyncio.to_thread(_read_backup_definitions_sync)
+
+
 @mcp.resource(
     uri="dar://backup-definitions",
     name="configured backup definitions",
@@ -61,13 +94,38 @@ def _debug_tools_enabled() -> bool:
 )
 async def backup_definitions_resource() -> list[str]:
     """Return configured backup definition names from BACKUP.D_DIR."""
-    config = load_config()
-    return list_backup_definition_names(config.backup_d_dir)
+    return await _read_backup_definitions()
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_backup_definitions(
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of backup definitions to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of backup definitions to skip.", ge=0),
+    ] = 0,
+) -> BackupDefinitionsListing:
+    """List configured backup definitions in BACKUP.D_DIR."""
+    limit = validate_limit(limit)
+    offset = validate_offset(offset)
+    names = await _read_backup_definitions()
+    return build_backup_definitions_listing(
+        names,
+        limit=limit,
+        offset=offset,
+    )
 
 
 if _debug_tools_enabled():
 
-    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
     async def stream_test(
         ctx: Context,
         steps: Annotated[
@@ -88,13 +146,33 @@ if _debug_tools_enabled():
         return "Streaming complete"
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+def _list_archives_sync(
+    *,
+    backup_definition: str | None,
+    backup_type: BackupType | None,
+    limit: int,
+    offset: int,
+    max_entries: int,
+) -> ArchiveListing:
+    """Load configuration and discover archives from a worker thread."""
+    config = load_config()
+    return discover_archives(
+        config.backup_dir,
+        backup_definition=backup_definition,
+        backup_type=backup_type,
+        limit=limit,
+        offset=offset,
+        max_entries=max_entries,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
 async def list_archives(
     backup_definition: Annotated[
         str | None,
         Field(
             description="Only return archives for this backup definition.",
-            max_length=30,
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
         ),
     ] = None,
     backup_type: Annotated[
@@ -103,19 +181,27 @@ async def list_archives(
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum number of archives to return.", ge=1, le=100),
-    ] = 20,
+        Field(
+            description="Maximum number of archives to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
     offset: Annotated[
         int,
         Field(description="Number of archives to skip.", ge=0),
     ] = 0,
 ) -> ArchiveListing:
     """List available dar archives in the configured BACKUP_DIR."""
-    config = load_config()
+    backup_definition, backup_type = validate_archive_filters(
+        backup_definition,
+        backup_type,
+    )
+    limit = validate_limit(limit)
+    offset = validate_offset(offset)
     max_entries = _resolve_max_dir_entries()
     return await asyncio.to_thread(
-        discover_archives,
-        config.backup_dir,
+        _list_archives_sync,
         backup_definition=backup_definition,
         backup_type=backup_type,
         limit=limit,
