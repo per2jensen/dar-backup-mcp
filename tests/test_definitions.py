@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from mcp_types import InputRequiredResult
 
 from dar_backup_mcp.definitions import list_backup_definition_names
 from dar_backup_mcp.server import mcp
@@ -53,6 +54,8 @@ async def test_backup_definitions_resource_is_readable(
     resources = await mcp.list_resources()
     assert any(resource.uri == "dar://backup-definitions" for resource in resources)
 
-    contents = list(await mcp.read_resource("dar://backup-definitions"))
+    resource_result = await mcp.read_resource("dar://backup-definitions")
+    assert not isinstance(resource_result, InputRequiredResult)
+    contents = list(resource_result)
     assert len(contents) == 1
     assert json.loads(contents[0].content) == ["documents", "media-files"]

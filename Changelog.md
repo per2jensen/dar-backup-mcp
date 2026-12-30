@@ -51,6 +51,8 @@ or see the included `LICENSE` file.
 
 - Rename the `list_archives` input parameter and result field from `definition`
   to `backup_definition`.
+- Fix mypy errors in archive type propagation, HTTP/2 smoke-test ASGI typing,
+  and resource result narrowing.
 
 ### Documentation
 

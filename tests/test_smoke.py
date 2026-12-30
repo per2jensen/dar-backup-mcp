@@ -7,11 +7,13 @@ import socket
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
+from hypercorn.typing import Framework
 
 from dar_backup_mcp.server import create_app, mcp
 
@@ -59,8 +61,10 @@ async def http2_server_url() -> AsyncIterator[str]:
     test_app = mcp.streamable_http_app(stateless_http=True)
 
     shutdown_event = asyncio.Event()
+    # Starlette is a valid runtime ASGI app, but Hypercorn's Framework alias
+    # uses incompatible TypedDict scope annotations for structural checking.
     server_task = asyncio.create_task(
-        serve(test_app, config, shutdown_trigger=shutdown_event.wait)
+        serve(cast(Framework, test_app), config, shutdown_trigger=shutdown_event.wait)
     )
 
     await asyncio.sleep(0.05)

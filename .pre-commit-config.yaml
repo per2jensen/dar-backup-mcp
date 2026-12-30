@@ -1,0 +1,25 @@
+repos:
+  # 1. Secret scanner (blocks leaked keys/tokens)
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # 2. Ruff linter and formatter (or use local `uv run ruff` to match uv.lock)
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  # 3. Static type checker (uses your uv environment & installed packages)
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: uv run mypy
+        language: system
+        types: [python]
+        require_serial: true
+

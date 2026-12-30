@@ -29,7 +29,7 @@ _SLICE_RE = re.compile(r"^(?P<base>.+)\.(?P<slice>\d+)\.dar$")
 _ARCHIVE_RE = re.compile(
     r"^(?P<backup_definition>.+)_(?P<backup_type>FULL|DIFF|INCR)_(?P<date>\d{4}-\d{2}-\d{2})$"
 )
-_BACKUP_TYPE_ORDER: dict[str, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
+_BACKUP_TYPE_ORDER: dict[BackupType, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
 MAX_BACKUP_DEFINITION_LENGTH = 30
 DEFAULT_MAX_DIR_ENTRIES = 100_000
 MAX_DIR_ENTRIES_UPPER_BOUND = 10_000_000
@@ -81,7 +81,7 @@ class _ArchiveGroup:
 
     name: str
     backup_definition: str
-    backup_type: str
+    backup_type: BackupType
     date: dt.date
     slice_numbers: set[int] = field(default_factory=set)
     total_size_bytes: int = 0
@@ -126,16 +126,36 @@ def _validate_backup_definition(backup_definition: str | None) -> str | None:
     return backup_definition
 
 
-def _normalize_backup_type(backup_type: str | None) -> str | None:
-    """Validate and normalize the optional backup type filter."""
-    if backup_type is None:
-        return None
+def _parse_backup_type(backup_type: str) -> BackupType:
+    """Validate and convert a backup type to its normalized literal value.
+
+    Args:
+        backup_type: Backup type text to validate.
+
+    Returns:
+        The normalized backup type literal.
+
+    Raises:
+        TypeError: If backup_type is not a string.
+        ValueError: If backup_type is not FULL, DIFF, or INCR.
+    """
     if not isinstance(backup_type, str):
         raise TypeError("backup_type must be a string")
     normalized = backup_type.upper()
-    if normalized not in _BACKUP_TYPE_ORDER:
-        raise ValueError("backup_type must be FULL, DIFF, or INCR")
-    return normalized
+    if normalized == "FULL":
+        return "FULL"
+    if normalized == "DIFF":
+        return "DIFF"
+    if normalized == "INCR":
+        return "INCR"
+    raise ValueError("backup_type must be FULL, DIFF, or INCR")
+
+
+def _normalize_backup_type(backup_type: str | None) -> BackupType | None:
+    """Validate and normalize the optional backup type filter."""
+    if backup_type is None:
+        return None
+    return _parse_backup_type(backup_type)
 
 
 def _coerce_backup_dir(backup_dir: str | os.PathLike[str]) -> Path:
@@ -234,7 +254,7 @@ def discover_archives(
                 continue
 
             parsed_backup_definition = archive_match.group("backup_definition")
-            parsed_type = archive_match.group("backup_type")
+            parsed_type = _parse_backup_type(archive_match.group("backup_type"))
             if (
                 backup_definition is not None
                 and parsed_backup_definition != backup_definition
