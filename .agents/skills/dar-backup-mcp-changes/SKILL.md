@@ -30,7 +30,8 @@ description: Use for every task in any checkout or worktree of the dar-backup-mc
    - Verification that no secrets or `stdout` writes leak during execution.
    - Clean passes for `uv run pytest -v`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy .`, and `pre-commit run --all-files`.
 6. **Update Documentation**: Update `README.md`, deployment examples, and tool descriptions/docstrings so behavior and CLI/env options are unambiguous. Ensure the SPDX license block is present at the top of all new files.
-7. **Update Changelog**: Add entries to `<repo>/Changelog.md`.
+7. **Sanitize envvars**: Ensure all environment variables are validated before use. See section later in this document.
+8. **Update Changelog**: Add entries to `<repo>/Changelog.md`.
 
 # MCP-Specific Guardrails
 
@@ -51,3 +52,23 @@ description: Use for every task in any checkout or worktree of the dar-backup-mc
   - Include `-h` / `--help` on the server CLI entrypoint to display host, port, transport, and DB/config path flags.
 - **License Header:** Ensure every new script, config, and doc file carries the `dar-backup-mcp` SPDX header block at the top.
 
+# Environment variables are untrusted input
+
+Every task must handle environment variable CRUD explicitly, even when the
+visible change is small. Before implementing, identify every environment
+variable the changed code, scripts, tests, documentation, config templates, or
+systemd units will read, create, update, or delete.
+
+- Read production environment variables through `dar_backup_mcp.environment.AppEnvironment`.
+  Do not use `os.environ`, `os.getenv()`, or direct dictionary access in production code.
+- Create child process environments with `dar_backup_mcp.environment.build_child_environment`.
+  Do not pass `os.environ.copy()` or rely on implicit full inheritance.
+- Update child environments by modifying the fresh dictionary returned by
+  `build_child_environment` for the required variable only, for example
+  `LC_ALL=C` in `CommandRunner`.
+- Delete or block variables by relying on the strict allowlist. Never mutate
+  the shared `os.environ` dictionary in production code.
+- Restore any test-only environment mutations and prove both positive and
+  negative behaviour for each environment variable CRUD operation.
+- Update `doc/environment-and-security.md`, the config reference, and the
+  sample and template config files whenever the environment contract changes.

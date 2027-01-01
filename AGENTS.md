@@ -146,7 +146,7 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 
 - **Never silently swallow exceptions** — every `except` block must log with context and re-raise or recover explicitly
 - Catch specific exceptions — avoid bare `except:` or `except Exception:` unless re-raising
-- If continued execution is safe, log and recover; otherwise log and raise or exit.
+- If continued execution is safe: log, correct and recover; otherwise log and raise or exit.
 
 ### State Isolation
 
@@ -159,6 +159,7 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 ### Input Validation
 
 - Validate all inputs against the declared type, nullability, range, and emptiness contract.
+  - option values, envvar values, configfile option values - any input to the program
 - Raise `ValueError` for bad inputs with a descriptive message
 - Define validation bounds and length constants once in the domain module and import them into `server.py` `Field(...)` annotations rather than duplicating magic numbers.
 
