@@ -39,6 +39,7 @@ _ARCHIVE_RE = re.compile(
 )
 _BACKUP_TYPE_ORDER: dict[BackupType, int] = {"FULL": 0, "DIFF": 1, "INCR": 2}
 MAX_BACKUP_DEFINITION_LENGTH = 30
+MAX_ARCHIVE_NAME_LENGTH = 255
 
 
 class ArchiveListingError(RuntimeError):
@@ -167,6 +168,56 @@ def validate_archive_filters(
         _validate_backup_definition(backup_definition),
         _normalize_backup_type(backup_type),
     )
+
+
+def validate_archive_name(name: str) -> str:
+    """Validate an archive base name against the discovery naming rules.
+
+    Args:
+        name: Archive base name without the slice suffix.
+
+    Returns:
+        The validated name unchanged.
+
+    Raises:
+        TypeError: If name is not a string.
+        ValueError: If name is empty, too long, malformed, or contains an
+            impossible calendar date.
+    """
+    if not isinstance(name, str):
+        raise TypeError("name must be a string")
+    if not name:
+        raise ValueError("name must not be empty")
+    if len(name) > MAX_ARCHIVE_NAME_LENGTH:
+        raise ValueError(f"name must be at most {MAX_ARCHIVE_NAME_LENGTH} characters")
+    match = _ARCHIVE_RE.match(name)
+    if match is None:
+        raise ValueError("name must match <definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>")
+    try:
+        dt.datetime.strptime(match.group("date"), "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("name contains an invalid date") from exc
+    return name
+
+
+def archive_slice_index(filename: str, base_name: str) -> int | None:
+    """Return the 1-based slice index when filename is a slice of base_name.
+
+    Args:
+        filename: Filesystem entry name to inspect.
+        base_name: Archive base name the slice must belong to.
+
+    Returns:
+        The positive slice index, or None when filename is not a valid slice
+        of base_name.
+    """
+    match = _SLICE_RE.match(filename)
+    if match is None:
+        return None
+    if match.group("base") != base_name:
+        return None
+    index = int(match.group("slice"))
+    return index if index >= 1 else None
 
 
 def _coerce_backup_dir(backup_dir: str | os.PathLike[str]) -> Path:

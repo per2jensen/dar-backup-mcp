@@ -12,12 +12,16 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
+from dar_backup_mcp.archive_listing import ArchiveContentsListing
+from dar_backup_mcp.archive_listing import list_archive_contents as run_archive_listing
 from dar_backup_mcp.archives import (
+    MAX_ARCHIVE_NAME_LENGTH,
     MAX_BACKUP_DEFINITION_LENGTH,
     ArchiveListing,
     BackupType,
     discover_archives,
     validate_archive_filters,
+    validate_archive_name,
 )
 from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
 from dar_backup_mcp.definitions import (
@@ -30,14 +34,18 @@ from dar_backup_mcp.definitions import (
 )
 from dar_backup_mcp.environment import (
     CONFIG_FILE_ENV_VAR,
+    MAX_ARCHIVE_LISTING_CHARS_ENV_VAR,
     MAX_DEFINITION_CONTENT_BYTES_ENV_VAR,
     MAX_DIR_ENTRIES_ENV_VAR,
     AppEnvironment,
 )
 from dar_backup_mcp.validation import (
     DEFAULT_LIST_LIMIT,
+    DEFAULT_MAX_ARCHIVE_LISTING_CHARS,
     DEFAULT_MAX_DEFINITION_CONTENT_BYTES,
     DEFAULT_MAX_DIR_ENTRIES,
+    MAX_ARCHIVE_FILTER_LENGTH,
+    MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND,
     MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND,
     MAX_DIR_ENTRIES_UPPER_BOUND,
     MAX_LIST_LIMIT,
@@ -167,6 +175,60 @@ async def read_backup_definition(
     )
 
 
+def _list_archive_contents_sync(
+    name: str,
+    max_listing_chars: int,
+    filter_text: str | None,
+) -> ArchiveContentsListing:
+    """Load configuration and run dar -l on one archive from a worker thread."""
+    config = load_config()
+    return run_archive_listing(
+        config.backup_dir,
+        name,
+        max_listing_chars=max_listing_chars,
+        filter_text=filter_text,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_archive_contents(
+    name: Annotated[
+        str,
+        Field(
+            description="Archive name returned by list_archives.",
+            min_length=1,
+            max_length=MAX_ARCHIVE_NAME_LENGTH,
+        ),
+    ],
+    filter: Annotated[
+        str | None,
+        Field(
+            description="Literal substring filter; regular expression characters "
+            "are matched literally.",
+            max_length=MAX_ARCHIVE_FILTER_LENGTH,
+        ),
+    ] = None,
+) -> ArchiveContentsListing:
+    """List one dar archive's contents with dar -l, capped by character count."""
+    name = validate_archive_name(name)
+    if filter is not None:
+        if not isinstance(filter, str):
+            raise TypeError("filter must be a string")
+        if len(filter) > MAX_ARCHIVE_FILTER_LENGTH:
+            raise ValueError(
+                f"filter must be at most {MAX_ARCHIVE_FILTER_LENGTH} characters"
+            )
+        if not filter:
+            filter = None
+    max_listing_chars = _resolve_max_archive_listing_chars()
+    return await asyncio.to_thread(
+        _list_archive_contents_sync,
+        name,
+        max_listing_chars,
+        filter,
+    )
+
+
 if _debug_tools_enabled():
 
     @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
@@ -288,6 +350,25 @@ def _resolve_max_definition_content_bytes() -> int:
             f"{MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND}"
         )
     return max_content_bytes
+
+
+def _resolve_max_archive_listing_chars() -> int:
+    """Resolve the archive listing character cap from the environment."""
+    raw = AppEnvironment.from_environ().max_archive_listing_chars or ""
+    if not raw.strip():
+        return DEFAULT_MAX_ARCHIVE_LISTING_CHARS
+    try:
+        max_listing_chars = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{MAX_ARCHIVE_LISTING_CHARS_ENV_VAR} must be an integer"
+        ) from exc
+    if not 1 <= max_listing_chars <= MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND:
+        raise ValueError(
+            f"{MAX_ARCHIVE_LISTING_CHARS_ENV_VAR} must be between 1 and "
+            f"{MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND}"
+        )
+    return max_listing_chars
 
 
 def _build_transport_security() -> TransportSecuritySettings:

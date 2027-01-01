@@ -52,6 +52,7 @@ server.
 | `DAR_BACKUP_MCP_PORT` | `8000` | Port the Hypercorn server binds to. |
 | `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` or backup-definition listing call. |
 | `DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES` | `2048` | Maximum bytes served by `read_backup_definition` for one backup definition. |
+| `DAR_BACKUP_MCP_MAX_ARCHIVE_LISTING_CHARS` | `32768` | Maximum characters served by `list_archive_contents` for one archive listing. |
 | `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` | `0` | Set to `1`, `true`, or `yes` to register the `stream_test` tool. |
 | `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra `host[:port]` entries allowed by DNS rebinding protection. |
 

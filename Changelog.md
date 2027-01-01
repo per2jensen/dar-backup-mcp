@@ -35,6 +35,10 @@ or see the included `LICENSE` file.
   backup definition from `BACKUP.D_DIR`.
 - `DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES` environment variable
   (default 2048) capping the bytes served by `read_backup_definition`.
+- Read-only `list_archive_contents` MCP tool that runs `dar -l` on one
+  archive with a literal substring filter and a truncated, bounded response.
+- `DAR_BACKUP_MCP_MAX_ARCHIVE_LISTING_CHARS` environment variable
+  (default 32768) capping the characters served by `list_archive_contents`.
 
 ### Security
 
@@ -67,6 +71,10 @@ or see the included `LICENSE` file.
   `list_backup_definitions` and resolve them strictly inside `BACKUP.D_DIR`.
 - Reject symlinks and non-regular files in `read_backup_definition`, open with
   `O_NOFOLLOW`, and deny oversized definitions.
+- Restrict `list_archive_contents` to archives discoverable by `list_archives`,
+  reject symlinked slices, and accept zero-padded slice numbering.
+- Stream `dar -l` output with a literal filter and terminate once the byte cap
+  is reached instead of buffering an unbounded listing.
 
 ### Changed
 

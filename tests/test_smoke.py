@@ -3,7 +3,9 @@
 
 import asyncio
 import json
+import shutil
 import socket
+import subprocess
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -151,6 +153,7 @@ def test_create_app_exposes_mcp_route() -> None:
         "list_backup_definitions",
         "list_archives",
         "read_backup_definition",
+        "list_archive_contents",
     ],
 )
 @pytest.mark.anyio
@@ -454,4 +457,60 @@ async def test_read_backup_definition_tool_end_to_end(
     assert content["name"] == "media-files"
     assert content["content"] == "[definition]\nkey = value\n"
     assert content["size_bytes"] == len("[definition]\nkey = value\n")
+    assert content["truncated"] is False
+
+
+@pytest.mark.skipif(
+    shutil.which("dar") is None,
+    reason="dar is not installed",
+)
+@pytest.mark.anyio
+async def test_list_archive_contents_tool_end_to_end(
+    http2_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call the archive listing tool over HTTP/2 and assert dar -l output."""
+    dar = shutil.which("dar")
+    assert dar is not None
+
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "file1.txt").write_text("hello\n")
+    name = "media_FULL_2026-01-01"
+    await asyncio.to_thread(
+        subprocess.run,
+        [
+            dar,
+            "-c",
+            str(backup_dir / name),
+            "-R",
+            str(src_dir),
+            "-g",
+            "file1.txt",
+            "-q",
+            "-Q",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {backup_dir}\n")
+    monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        list_result = await _call_mcp_tool(
+            client,
+            http2_server_url,
+            "list_archive_contents",
+            {"name": name},
+        )
+
+    content = list_result["structuredContent"]
+    assert content["name"] == name
+    assert "file1.txt" in content["content"]
     assert content["truncated"] is False

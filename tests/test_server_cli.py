@@ -12,19 +12,23 @@ import dar_backup_mcp.config as config_module
 from dar_backup_mcp.config import load_config
 from dar_backup_mcp.environment import (
     CONFIG_FILE_ENV_VAR,
+    MAX_ARCHIVE_LISTING_CHARS_ENV_VAR,
     MAX_DEFINITION_CONTENT_BYTES_ENV_VAR,
     MAX_DIR_ENTRIES_ENV_VAR,
 )
 from dar_backup_mcp.server import (
     _apply_startup_config,
     _build_arg_parser,
+    _resolve_max_archive_listing_chars,
     _resolve_max_definition_content_bytes,
     _resolve_max_dir_entries,
     main,
 )
 from dar_backup_mcp.validation import (
+    DEFAULT_MAX_ARCHIVE_LISTING_CHARS,
     DEFAULT_MAX_DEFINITION_CONTENT_BYTES,
     DEFAULT_MAX_DIR_ENTRIES,
+    MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND,
     MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND,
     MAX_DIR_ENTRIES_UPPER_BOUND,
 )
@@ -221,3 +225,54 @@ def test_resolve_max_definition_content_bytes_rejects_invalid_env(
 
     with pytest.raises(ValueError, match=message):
         _resolve_max_definition_content_bytes()
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("1", 1),
+        ("16384", 16384),
+        (
+            str(MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND),
+            MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND,
+        ),
+    ],
+)
+def test_resolve_max_archive_listing_chars_reads_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+    expected: int,
+) -> None:
+    """A valid archive-listing cap override must be honoured."""
+    monkeypatch.setenv(MAX_ARCHIVE_LISTING_CHARS_ENV_VAR, raw)
+
+    assert _resolve_max_archive_listing_chars() == expected
+
+
+def test_resolve_max_archive_listing_chars_defaults_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unset archive-listing cap must fall back to the shared default."""
+    monkeypatch.delenv(MAX_ARCHIVE_LISTING_CHARS_ENV_VAR, raising=False)
+
+    assert _resolve_max_archive_listing_chars() == DEFAULT_MAX_ARCHIVE_LISTING_CHARS
+
+
+@pytest.mark.parametrize(
+    "raw, message",
+    [
+        ("abc", "must be an integer"),
+        ("0", "must be between"),
+        (str(MAX_ARCHIVE_LISTING_CHARS_UPPER_BOUND + 1), "must be between"),
+    ],
+)
+def test_resolve_max_archive_listing_chars_rejects_invalid_env(
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+    message: str,
+) -> None:
+    """Invalid archive-listing cap values must raise a clear ValueError."""
+    monkeypatch.setenv(MAX_ARCHIVE_LISTING_CHARS_ENV_VAR, raw)
+
+    with pytest.raises(ValueError, match=message):
+        _resolve_max_archive_listing_chars()

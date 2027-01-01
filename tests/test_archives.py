@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from dar_backup_mcp.archives import ArchiveListingError, discover_archives
+from dar_backup_mcp.archives import (
+    ArchiveListingError,
+    archive_slice_index,
+    discover_archives,
+    validate_archive_name,
+)
 
 
 def _write_slice(backup_dir: Path, name: str, slice_no: int, size: int = 100) -> None:
@@ -256,3 +261,52 @@ def test_discover_archives_missing_backup_dir_raises_clean_error(
     """A missing backup directory must raise a clean domain error."""
     with pytest.raises(ArchiveListingError, match="BACKUP_DIR does not exist"):
         discover_archives(tmp_path / "missing")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "media-full-2026-01-01",
+        "media_FULL_2026-02-30",
+        "media_FULL_2026-01-01/evil",
+        "a" * 256,
+    ],
+)
+def test_validate_archive_name_rejects_invalid(name: str) -> None:
+    """Malformed or impossible archive names must be rejected."""
+    with pytest.raises(ValueError):
+        validate_archive_name(name)
+
+
+def test_validate_archive_name_accepts_valid() -> None:
+    """A well-formed archive name with a real date must pass unchanged."""
+    name = "media_FULL_2026-01-01"
+
+    assert validate_archive_name(name) == name
+
+
+def test_validate_archive_name_rejects_non_string() -> None:
+    """A non-string archive name must be rejected with TypeError."""
+    with pytest.raises(TypeError):
+        validate_archive_name(123)  # type: ignore[arg-type]
+
+
+def test_archive_slice_index_accepts_padded_slice() -> None:
+    """Zero-padded slice numbers must be accepted and normalised."""
+    assert (
+        archive_slice_index(
+            "media_FULL_2026-01-01.001.dar",
+            "media_FULL_2026-01-01",
+        )
+        == 1
+    )
+
+
+def test_archive_slice_index_rejects_zero_wrong_base_and_non_slice() -> None:
+    """Zero-numbered, wrong-base, and non-slice filenames must be rejected."""
+    base = "media_FULL_2026-01-01"
+
+    assert archive_slice_index(f"{base}.0.dar", base) is None
+    assert archive_slice_index("other_FULL_2026-01-01.1.dar", base) is None
+    assert archive_slice_index(f"{base}.txt", base) is None

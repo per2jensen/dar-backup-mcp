@@ -38,7 +38,8 @@ def _run_dar(dar: str, args: list[str], child_env: dict[str, str]) -> str:
         AssertionError: If dar exits with a non-zero status.
     """
     result = subprocess.run(
-        [dar, *args],
+        [dar, *args, "-Q"],
+        stdin=subprocess.DEVNULL,
         env=child_env,
         capture_output=True,
         text=True,
