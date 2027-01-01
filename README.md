@@ -40,14 +40,19 @@ uv run dar-backup-mcp
 
 ## Tools
 
-The server exposes `ping`, `list_backup_definitions`, `list_archives`, and the
-optional debug tool `stream_test`. It also exposes a read-only
+The server exposes `ping`, `list_backup_definitions`, `list_archives`,
+`read_backup_definition`, and the optional debug tool `stream_test`. It also exposes a read-only
 `dar://backup-definitions` resource with the same configured backup
 definitions from `BACKUP.D_DIR`.
 
 `list_backup_definitions` returns paginated backup definition names, excluding
 symlinks, hidden files, and editor backup or swap files. Call it before
 `list_archives` to discover valid `backup_definition` filter values.
+
+`read_backup_definition` returns the contents of one name returned by
+`list_backup_definitions`. It refuses names the listing does not expose,
+rejects symlinks and non-regular files, and denies files larger than
+`DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES` (default 2048 bytes).
 
 `list_archives` reads `[DIRECTORIES] BACKUP_DIR` from the `dar-backup`
 configuration file and returns archive metadata grouped by base archive name.

@@ -38,6 +38,7 @@ a fresh dictionary and never mutates the shared `os.environ`.
 | `DAR_BACKUP_MCP_HOST` | Host interface the Hypercorn server binds to |
 | `DAR_BACKUP_MCP_PORT` | Port the Hypercorn server binds to |
 | `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | Per-call filesystem entry scan cap |
+| `DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES` | Per-call cap on a backup definition's served size |
 | `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` | Register the `stream_test` debug tool |
 | `MCP_ALLOWED_HOSTS` | Extra hosts allowed by DNS rebinding protection |
 

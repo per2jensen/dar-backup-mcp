@@ -32,6 +32,7 @@ PORT_ENV_VAR = "DAR_BACKUP_MCP_PORT"
 MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
 DEBUG_TOOLS_ENV_VAR = "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS"
 ALLOWED_HOSTS_ENV_VAR = "MCP_ALLOWED_HOSTS"
+MAX_DEFINITION_CONTENT_BYTES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES"
 
 _CHILD_ENV_ALLOWLIST: frozenset[str] = frozenset(
     {
@@ -113,6 +114,7 @@ class AppEnvironment:
     max_dir_entries: str | None
     enable_debug_tools: str
     allowed_hosts: str
+    max_definition_content_bytes: str | None
 
     @classmethod
     def from_environ(
@@ -136,6 +138,9 @@ class AppEnvironment:
             max_dir_entries=_optional_value(env, MAX_DIR_ENTRIES_ENV_VAR),
             enable_debug_tools=_required_value(env, DEBUG_TOOLS_ENV_VAR, "0"),
             allowed_hosts=_required_value(env, ALLOWED_HOSTS_ENV_VAR, ""),
+            max_definition_content_bytes=_optional_value(
+                env, MAX_DEFINITION_CONTENT_BYTES_ENV_VAR
+            ),
         )
 
 

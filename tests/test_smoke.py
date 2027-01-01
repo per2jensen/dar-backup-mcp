@@ -145,7 +145,13 @@ def test_create_app_exposes_mcp_route() -> None:
 
 @pytest.mark.parametrize(
     "tool_name",
-    ["ping", "stream_test", "list_backup_definitions", "list_archives"],
+    [
+        "ping",
+        "stream_test",
+        "list_backup_definitions",
+        "list_archives",
+        "read_backup_definition",
+    ],
 )
 @pytest.mark.anyio
 async def test_read_only_tools_advertise_complete_annotations(
@@ -417,3 +423,35 @@ async def test_list_backup_definitions_tool_end_to_end(
         "next_offset": 2,
         "truncated": True,
     }
+
+
+@pytest.mark.anyio
+async def test_read_backup_definition_tool_end_to_end(
+    http2_server_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Call the read tool over HTTP/2 and assert the returned definition contents."""
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    backup_d_dir = tmp_path / "backup.d"
+    backup_d_dir.mkdir()
+    (backup_d_dir / "media-files").write_text("[definition]\nkey = value\n")
+
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(
+        f"[DIRECTORIES]\nBACKUP_DIR = {backup_dir}\nBACKUP.D_DIR = {backup_d_dir}\n"
+    )
+    monkeypatch.setenv("DAR_BACKUP_MCP_CONFIG_FILE", str(config_file))
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        read_result = await _call_mcp_tool(
+            client,
+            http2_server_url,
+            "read_backup_definition",
+            {"backup_definition": "media-files"},
+        )
+
+    content = read_result["structuredContent"]
+    assert content["name"] == "media-files"
+    assert content["content"] == "[definition]\nkey = value\n"
+    assert content["size_bytes"] == len("[definition]\nkey = value\n")
+    assert content["truncated"] is False

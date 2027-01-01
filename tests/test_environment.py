@@ -21,6 +21,7 @@ def test_app_environment_reads_expected_values() -> None:
             "DAR_BACKUP_MCP_MAX_DIR_ENTRIES": "42",
             "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS": "true",
             "MCP_ALLOWED_HOSTS": "allowed.example",
+            "DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES": "4096",
         }
     )
 
@@ -30,6 +31,7 @@ def test_app_environment_reads_expected_values() -> None:
     assert app_env.max_dir_entries == "42"
     assert app_env.enable_debug_tools == "true"
     assert app_env.allowed_hosts == "allowed.example"
+    assert app_env.max_definition_content_bytes == "4096"
 
 
 def test_app_environment_applies_defaults() -> None:
@@ -42,6 +44,7 @@ def test_app_environment_applies_defaults() -> None:
     assert app_env.max_dir_entries is None
     assert app_env.enable_debug_tools == "0"
     assert app_env.allowed_hosts == ""
+    assert app_env.max_definition_content_bytes is None
 
 
 def test_build_child_environment_copies_allowlist_only_and_leaves_source() -> None:

@@ -31,6 +31,10 @@ or see the included `LICENSE` file.
   `dar_backup_mcp.environment.AppEnvironment`.
 - `build_child_environment` child-process environment builder with a strict
   allowlist for the upcoming `dar-backup` execution tool.
+- Read-only `read_backup_definition` MCP tool that serves the contents of one
+  backup definition from `BACKUP.D_DIR`.
+- `DAR_BACKUP_MCP_MAX_DEFINITION_CONTENT_BYTES` environment variable
+  (default 2048) capping the bytes served by `read_backup_definition`.
 
 ### Security
 
@@ -59,6 +63,10 @@ or see the included `LICENSE` file.
   back into `os.environ`.
 - Block dynamic loader, Python startup, and shell startup variables from child
   process environments.
+- Restrict `read_backup_definition` to names returned by
+  `list_backup_definitions` and resolve them strictly inside `BACKUP.D_DIR`.
+- Reject symlinks and non-regular files in `read_backup_definition`, open with
+  `O_NOFOLLOW`, and deny oversized definitions.
 
 ### Changed
 

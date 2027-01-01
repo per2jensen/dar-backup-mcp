@@ -225,6 +225,7 @@ def discover_archives(
     directory = _coerce_backup_dir(backup_dir)
 
     if not directory.is_dir():
+        logger.warning("BACKUP_DIR is not a directory: %s", directory)
         raise ArchiveListingError("BACKUP_DIR does not exist or is not a directory")
 
     groups: dict[str, _ArchiveGroup] = {}
@@ -239,6 +240,11 @@ def discover_archives(
         for entry in entries:
             scanned_entries += 1
             if scanned_entries > max_entries:
+                logger.warning(
+                    "BACKUP_DIR %s exceeded the %d entry scan cap",
+                    directory,
+                    max_entries,
+                )
                 raise ArchiveListingError(
                     "BACKUP_DIR contains too many entries to list safely"
                 )

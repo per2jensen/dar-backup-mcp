@@ -21,18 +21,24 @@ from dar_backup_mcp.archives import (
 )
 from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
 from dar_backup_mcp.definitions import (
+    BackupDefinitionContents,
     BackupDefinitionsListing,
     build_backup_definitions_listing,
     list_backup_definition_names,
+    read_backup_definition_contents,
+    validate_backup_definition_name,
 )
 from dar_backup_mcp.environment import (
     CONFIG_FILE_ENV_VAR,
+    MAX_DEFINITION_CONTENT_BYTES_ENV_VAR,
     MAX_DIR_ENTRIES_ENV_VAR,
     AppEnvironment,
 )
 from dar_backup_mcp.validation import (
     DEFAULT_LIST_LIMIT,
+    DEFAULT_MAX_DEFINITION_CONTENT_BYTES,
     DEFAULT_MAX_DIR_ENTRIES,
+    MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND,
     MAX_DIR_ENTRIES_UPPER_BOUND,
     MAX_LIST_LIMIT,
     validate_limit,
@@ -53,7 +59,8 @@ mcp = MCPServer(
         "dar-backup. Each backup definition produces archives named "
         "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>; use "
         "list_backup_definitions to discover valid names, then list_archives "
-        "with backup_definition and backup_type filters."
+        "with backup_definition and backup_type filters, and "
+        "read_backup_definition to fetch a definition's contents."
     ),
 )
 
@@ -123,6 +130,40 @@ async def list_backup_definitions(
         names,
         limit=limit,
         offset=offset,
+    )
+
+
+def _read_backup_definition_sync(
+    backup_definition: str,
+    max_content_bytes: int,
+) -> BackupDefinitionContents:
+    """Load configuration and read one definition from a worker thread."""
+    config = load_config()
+    return read_backup_definition_contents(
+        config.backup_d_dir,
+        backup_definition,
+        max_content_bytes=max_content_bytes,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def read_backup_definition(
+    backup_definition: Annotated[
+        str,
+        Field(
+            description="Backup definition name returned by list_backup_definitions.",
+            min_length=1,
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ],
+) -> BackupDefinitionContents:
+    """Read the contents of one backup definition from BACKUP.D_DIR."""
+    backup_definition = validate_backup_definition_name(backup_definition)
+    max_content_bytes = _resolve_max_definition_content_bytes()
+    return await asyncio.to_thread(
+        _read_backup_definition_sync,
+        backup_definition,
+        max_content_bytes,
     )
 
 
@@ -228,6 +269,25 @@ def _resolve_max_dir_entries() -> int:
             f"{MAX_DIR_ENTRIES_UPPER_BOUND}"
         )
     return max_entries
+
+
+def _resolve_max_definition_content_bytes() -> int:
+    """Resolve the backup definition content cap from the environment."""
+    raw = AppEnvironment.from_environ().max_definition_content_bytes or ""
+    if not raw.strip():
+        return DEFAULT_MAX_DEFINITION_CONTENT_BYTES
+    try:
+        max_content_bytes = int(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{MAX_DEFINITION_CONTENT_BYTES_ENV_VAR} must be an integer"
+        ) from exc
+    if not 1 <= max_content_bytes <= MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND:
+        raise ValueError(
+            f"{MAX_DEFINITION_CONTENT_BYTES_ENV_VAR} must be between 1 and "
+            f"{MAX_DEFINITION_CONTENT_BYTES_UPPER_BOUND}"
+        )
+    return max_content_bytes
 
 
 def _build_transport_security() -> TransportSecuritySettings:
