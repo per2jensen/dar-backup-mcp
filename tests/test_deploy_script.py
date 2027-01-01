@@ -40,6 +40,15 @@ def test_deploy_user_help_documents_verbose_option() -> None:
     assert result.stderr == ""
 
 
+def test_deploy_user_help_documents_allow_default_config() -> None:
+    """--help must document the --allow-default-config option."""
+    result = run_script("--help")
+
+    assert result.returncode == 0
+    assert "--allow-default-config" in result.stdout
+    assert result.stderr == ""
+
+
 def test_deploy_user_syntax_passes_bash_parse() -> None:
     """The deploy-user script must be valid bash syntax."""
     result = subprocess.run(
@@ -72,6 +81,42 @@ def test_deploy_user_accepts_verbose_with_out_of_range_port() -> None:
     assert result.stdout == ""
     assert "port must be between 1 and 65535" in result.stderr
     assert "unknown argument" not in result.stderr
+
+
+def test_deploy_user_accepts_allow_default_config_with_out_of_range_port() -> None:
+    """--allow-default-config must parse cleanly and keep port validation first."""
+    result = run_script("--allow-default-config", "--port", "70000")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "port must be between 1 and 65535" in result.stderr
+    assert "unknown argument" not in result.stderr
+
+
+def test_deploy_user_rejects_missing_config_without_allow_default() -> None:
+    """No config and no opt-in must fail fast before building."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key
+        not in {
+            "DAR_BACKUP_CONFIG_FILE",
+            "DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG",
+        }
+    }
+    result = subprocess.run(
+        [str(DEPLOY_USER_SCRIPT)],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "no configuration file specified" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_deploy_user_rejects_missing_config_before_building(

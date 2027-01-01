@@ -35,6 +35,7 @@ a fresh dictionary and never mutates the shared `os.environ`.
 | Variable | Purpose |
 | --- | --- |
 | `DAR_BACKUP_MCP_CONFIG_FILE` | Alternative config file path |
+| `DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG` | Allow the default config path |
 | `DAR_BACKUP_MCP_HOST` | Host interface the Hypercorn server binds to |
 | `DAR_BACKUP_MCP_PORT` | Port the Hypercorn server binds to |
 | `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | Per-call filesystem entry scan cap |

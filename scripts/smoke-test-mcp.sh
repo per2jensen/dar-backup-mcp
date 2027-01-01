@@ -23,7 +23,8 @@ dar-backup-mcp server.
 
 Arguments:
   MCP_URL   Endpoint URL (default: $DAR_BACKUP_MCP_URL or https://<dns-name>:8443/mcp)
-  CA_CERT   Path to CA certificate (default: $DAR_BACKUP_MCP_CA_CERT or $HOME/dar-backup-mcp.crt)
+  CA_CERT   Path to CA certificate (optional; default: $DAR_BACKUP_MCP_CA_CERT,
+            else $HOME/dar-backup-mcp.crt if present, else system trust store)
 EOF
 }
 
@@ -33,10 +34,21 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 fi
 
 MCP_URL="${1:-${DAR_BACKUP_MCP_URL:-https://<dns-name>:8443/mcp}}"
-CA_CERT="${2:-${DAR_BACKUP_MCP_CA_CERT:-$HOME/dar-backup-mcp.crt}}"
+CA_CERT="${2:-${DAR_BACKUP_MCP_CA_CERT:-}}"
+
+CURL_CA_ARGS=()
+if [[ -n "$CA_CERT" ]]; then
+  if [[ ! -f "$CA_CERT" ]]; then
+    >&2 echo "ERROR: CA certificate not found: $CA_CERT"
+    exit 2
+  fi
+  CURL_CA_ARGS=(--cacert "$CA_CERT")
+elif [[ -f "$HOME/dar-backup-mcp.crt" ]]; then
+  CURL_CA_ARGS=(--cacert "$HOME/dar-backup-mcp.crt")
+fi
 
 printf "1. Initialize & grab SESSION_ID (if stateful)\n"
-SESSION_ID=$(curl --cacert "$CA_CERT" --fail-with-body -sS -D - -o /dev/null --http2 \
+SESSION_ID=$(curl "${CURL_CA_ARGS[@]}" --fail-with-body -sS -D - -o /dev/null --http2 \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl-haproxy","version":"0.1.0"}}}' \
@@ -50,7 +62,7 @@ if [[ -n "$SESSION_ID" ]]; then
 fi
 
 printf "2. Acknowledge initialization\n"
-curl --cacert "$CA_CERT" --fail-with-body -sS -o /dev/null --http2 \
+curl "${CURL_CA_ARGS[@]}" --fail-with-body -sS -o /dev/null --http2 \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
   "${SESSION_HEADER[@]}" \
@@ -58,7 +70,7 @@ curl --cacert "$CA_CERT" --fail-with-body -sS -o /dev/null --http2 \
   "$MCP_URL"
 
 printf "3. Call list_archives through HAProxy\n"
-curl --cacert "$CA_CERT" --fail-with-body -sS -N --http2 \
+curl "${CURL_CA_ARGS[@]}" --fail-with-body -sS -N --http2 \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
   "${SESSION_HEADER[@]}" \

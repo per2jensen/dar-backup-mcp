@@ -68,10 +68,11 @@ and limit pagination.
 The server also sends a short `instructions` string during the MCP initialize
 handshake so agents know what `dar-backup` is and how archive names are formed.
 
-The configuration file defaults to `~/.config/dar-backup/dar-backup.conf`. Set
-`DAR_BACKUP_MCP_CONFIG_FILE` to override it, or pass `--config-file` when
-starting the server. The server also accepts `--host`, `--port`, and
-`--verbose`.
+By default the server requires an explicit configuration file: pass
+`--config-file` or set `DAR_BACKUP_MCP_CONFIG_FILE`. To opt in to the
+`~/.config/dar-backup/dar-backup.conf` default, pass `--allow-default-config`
+or set `DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG=1`. The server also accepts
+`--host`, `--port`, and `--verbose`.
 
 ## License
 

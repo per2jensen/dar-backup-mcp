@@ -4,14 +4,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This file is part of dar-backup-mcp:
-# https://github.com
+# https://github.com/perjensen/dar-backup-mcp
 #
 # License terms and warranty disclaimer:
-# https://github.com
+# https://github.com/perjensen/dar-backup-mcp/blob/main/LICENSE
 #
 # or see the included `LICENSE` file.
 
 set -euo pipefail
+
+quote_remote() {
+  local value="$1"
+  value=${value//\'/\'\\\'\'}
+  printf "'%s'" "$value"
+}
 
 usage() {
   cat << 'EOF'
@@ -63,14 +69,17 @@ if [[ ${#WHEEL_FILE[@]} -ne 1 || ! -f "${WHEEL_FILE[0]}" ]]; then
 fi
 
 REMOTE_WHEEL="/tmp/$(basename "${WHEEL_FILE[0]}")"
+REMOTE_WHEEL_Q="$(quote_remote "$REMOTE_WHEEL")"
 
 printf "2. Uploading and installing %s on %s@%s...\n" "${WHEEL_FILE[0]}" "$REMOTE_USER" "$REMOTE_HOST"
 scp "${WHEEL_FILE[0]}" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_WHEEL}"
 ssh "${REMOTE_USER}@${REMOTE_HOST}" \
-  "\$HOME/.local/bin/uv tool install '${REMOTE_WHEEL}' --force && rm -f '${REMOTE_WHEEL}'"
+  "\$HOME/.local/bin/uv tool install ${REMOTE_WHEEL_Q} --force && rm -f ${REMOTE_WHEEL_Q}"
 
 printf "3. Starting dar-backup-mcp on %s (Ctrl+C to stop)...\n" "$REMOTE_HOST"
+ALLOWED_HOSTS_Q="$(quote_remote "$ALLOWED_HOSTS")"
+REMOTE_CONF_Q="$(quote_remote "$REMOTE_CONF")"
 ssh -t "${REMOTE_USER}@${REMOTE_HOST}" \
-  "pkill -f 'python[0-9.]+ .*dar-backup-mcp' || true; MCP_ALLOWED_HOSTS='${ALLOWED_HOSTS}' \$HOME/.local/bin/dar-backup-mcp --config-file '${REMOTE_CONF}'"
+  "pkill -f 'python[0-9.]+ .*dar-backup-mcp' || true; MCP_ALLOWED_HOSTS=${ALLOWED_HOSTS_Q} \$HOME/.local/bin/dar-backup-mcp --config-file ${REMOTE_CONF_Q}"
 
 

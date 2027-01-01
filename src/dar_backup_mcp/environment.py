@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 CONFIG_FILE_ENV_VAR = "DAR_BACKUP_MCP_CONFIG_FILE"
+ALLOW_DEFAULT_CONFIG_ENV_VAR = "DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG"
 HOST_ENV_VAR = "DAR_BACKUP_MCP_HOST"
 PORT_ENV_VAR = "DAR_BACKUP_MCP_PORT"
 MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
@@ -110,6 +111,7 @@ class AppEnvironment:
     """Environment variables consumed directly by dar-backup-mcp."""
 
     config_file: str | None
+    allow_default_config: str
     host: str
     port: str
     max_dir_entries: str | None
@@ -135,6 +137,9 @@ class AppEnvironment:
         env = os.environ if source is None else source
         return cls(
             config_file=_optional_value(env, CONFIG_FILE_ENV_VAR),
+            allow_default_config=_required_value(
+                env, ALLOW_DEFAULT_CONFIG_ENV_VAR, "0"
+            ),
             host=_required_value(env, HOST_ENV_VAR, "127.0.0.1"),
             port=_required_value(env, PORT_ENV_VAR, "8000"),
             max_dir_entries=_optional_value(env, MAX_DIR_ENTRIES_ENV_VAR),

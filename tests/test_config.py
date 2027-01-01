@@ -2,13 +2,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 import dar_backup_mcp.config as config_module
-from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
-from dar_backup_mcp.environment import CONFIG_FILE_ENV_VAR
+from dar_backup_mcp.config import (
+    ConfigError,
+    load_config,
+    set_allow_default_config,
+    set_effective_config_file,
+)
+from dar_backup_mcp.environment import ALLOW_DEFAULT_CONFIG_ENV_VAR, CONFIG_FILE_ENV_VAR
+
+
+@pytest.fixture(autouse=True)
+def _isolate_allow_default_config() -> Iterator[None]:
+    """Reset the process-wide default-config flag between tests."""
+    original = config_module._allow_default_config
+    config_module._allow_default_config = False
+    try:
+        yield
+    finally:
+        config_module._allow_default_config = original
 
 
 def test_load_config_reads_backup_directories(tmp_path: Path) -> None:
@@ -150,6 +167,64 @@ def test_load_config_env_var_beats_default(tmp_path: Path) -> None:
             os.environ.pop(CONFIG_FILE_ENV_VAR, None)
 
     assert config.config_file == env_file
+
+
+def test_load_config_requires_opt_in_for_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No config path and no opt-in must fail fast with an actionable error."""
+    monkeypatch.delenv(CONFIG_FILE_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLOW_DEFAULT_CONFIG_ENV_VAR, raising=False)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        with pytest.raises(ConfigError, match="no configuration file specified"):
+            load_config()
+    finally:
+        config_module._effective_config_file = original
+
+
+def test_load_config_uses_default_when_env_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An env opt-in must allow resolution of the default config path."""
+    default_config = tmp_path / ".config" / "dar-backup" / "dar-backup.conf"
+    default_config.parent.mkdir(parents=True)
+    default_config.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(ALLOW_DEFAULT_CONFIG_ENV_VAR, "1")
+    monkeypatch.delenv(CONFIG_FILE_ENV_VAR, raising=False)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        config = load_config()
+    finally:
+        config_module._effective_config_file = original
+
+    assert config.config_file == default_config
+
+
+def test_load_config_uses_default_when_process_flag_set(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A process-level opt-in must allow resolution of the default path."""
+    default_config = tmp_path / ".config" / "dar-backup" / "dar-backup.conf"
+    default_config.parent.mkdir(parents=True)
+    default_config.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(CONFIG_FILE_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLOW_DEFAULT_CONFIG_ENV_VAR, raising=False)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_allow_default_config(True)
+        config = load_config()
+    finally:
+        config_module._effective_config_file = original
+
+    assert config.config_file == default_config
 
 
 def test_set_effective_config_file_does_not_mutate_os_environ(tmp_path: Path) -> None:

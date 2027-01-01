@@ -24,7 +24,9 @@ The config file is resolved in this order:
 
 1. The `--config-file` CLI option.
 2. The `DAR_BACKUP_MCP_CONFIG_FILE` environment variable.
-3. `~/.config/dar-backup/dar-backup.conf`.
+3. `~/.config/dar-backup/dar-backup.conf`, only when `--allow-default-config`
+   is passed or `DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG=1` is set. Otherwise
+   resolution fails with a clear error instead of silently using the default.
 
 When `--config-file` is supplied, the value is recorded in process state for
 the lifetime of the server process. It takes precedence over
@@ -47,7 +49,8 @@ server.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `DAR_BACKUP_MCP_CONFIG_FILE` | `~/.config/dar-backup/dar-backup.conf` | Path to the `dar-backup.conf` file to load. |
+| `DAR_BACKUP_MCP_CONFIG_FILE` | unset | Path to the `dar-backup.conf` file to load. |
+| `DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG` | `0` | Set to `1`, `true`, or `yes` to allow the default config path. |
 | `DAR_BACKUP_MCP_HOST` | `127.0.0.1` | Host interface the Hypercorn server binds to. |
 | `DAR_BACKUP_MCP_PORT` | `8000` | Port the Hypercorn server binds to. |
 | `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` or backup-definition listing call. |
@@ -64,6 +67,7 @@ trust model and the child-process environment allowlist.
 | Flag | Description |
 | :--- | :--- |
 | `--config-file PATH` | Load `PATH` instead of `DAR_BACKUP_MCP_CONFIG_FILE` or the default. |
+| `--allow-default-config` | Allow the default `~/.config/dar-backup/dar-backup.conf` path when no explicit config is set. |
 | `--host HOST` | Bind to `HOST` instead of `DAR_BACKUP_MCP_HOST` or `127.0.0.1`. |
 | `--port PORT` | Bind to `PORT` instead of `DAR_BACKUP_MCP_PORT` or `8000`. |
 | `--verbose` | Log startup settings (including the config file path) and enable `DEBUG` logging. |

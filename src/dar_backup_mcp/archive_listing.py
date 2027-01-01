@@ -18,6 +18,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from dar_backup_mcp.validation import (
 logger = logging.getLogger(__name__)
 
 DAR_LISTING_TIMEOUT_SECONDS = 60.0
-_DAR_LISTING_HEADER_LINES = 2
+_SEPARATOR_LINE_CHARS = frozenset("-+| ")
 
 
 class ArchiveNotFoundError(RuntimeError):
@@ -60,6 +61,20 @@ class ArchiveContentsListing(BaseModel):
     truncated: bool = Field(
         description="True when the listing exceeded the configured character cap."
     )
+
+
+def _is_separator_line(line: str) -> bool:
+    """Return True when line is a dar -l column separator.
+
+    Args:
+        line: One output line from dar -l.
+
+    Returns:
+        True when the line is non-empty and contains only separator
+        characters.
+    """
+    stripped = line.strip("\r\n")
+    return bool(stripped) and set(stripped) <= _SEPARATOR_LINE_CHARS
 
 
 def list_archive_contents(
@@ -134,53 +149,54 @@ def list_archive_contents(
     child_env = build_child_environment()
     child_env["LC_ALL"] = "C"
 
-    proc = subprocess.Popen(
-        [dar, "-l", str(base / name), "-Q"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=child_env,
-    )
+    with tempfile.TemporaryFile() as stderr_file:
+        proc = subprocess.Popen(
+            [dar, "-l", str(base / name), "-Q"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            text=True,
+            env=child_env,
+        )
 
-    lines: list[str] = []
-    returned_chars = 0
-    truncated = False
-    line_index = 0
-    deadline = time.monotonic() + DAR_LISTING_TIMEOUT_SECONDS
-    try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            if time.monotonic() > deadline:
-                logger.warning("Timed out listing archive %r", name)
-                proc.terminate()
-                raise ArchiveListingFailedError("archive listing timed out")
-            is_header = line_index < _DAR_LISTING_HEADER_LINES
-            line_index += 1
-            if not is_header and filter_text is not None and filter_text not in line:
-                continue
-            if returned_chars + len(line) > max_listing_chars:
-                truncated = True
-                proc.terminate()
-                break
-            lines.append(line)
-            returned_chars += len(line)
-    finally:
-        stderr = ""
-        if proc.stderr is not None:
-            try:
-                stderr = proc.stderr.read()
-            except OSError:
-                stderr = ""
+        lines: list[str] = []
+        returned_chars = 0
+        truncated = False
+        deadline = time.monotonic() + DAR_LISTING_TIMEOUT_SECONDS
+        separator_seen = False
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if time.monotonic() > deadline:
+                    logger.warning("Timed out listing archive %r", name)
+                    proc.terminate()
+                    raise ArchiveListingFailedError("archive listing timed out")
+                if returned_chars + len(line) > max_listing_chars:
+                    truncated = True
+                    proc.terminate()
+                    break
+                if not separator_seen:
+                    lines.append(line)
+                    returned_chars += len(line)
+                    if _is_separator_line(line):
+                        separator_seen = True
+                    continue
+                if filter_text is not None and filter_text not in line:
+                    continue
+                lines.append(line)
+                returned_chars += len(line)
+        finally:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            stderr_file.seek(0)
+            stderr = stderr_file.read().decode("utf-8", errors="replace")
 
-    if not truncated and proc.returncode != 0:
-        logger.error("dar -l failed for archive %r: %s", name, stderr.strip())
-        raise ArchiveListingFailedError("archive listing failed")
+        if not truncated and proc.returncode != 0:
+            logger.error("dar -l failed for archive %r: %s", name, stderr.strip())
+            raise ArchiveListingFailedError("archive listing failed")
 
     return ArchiveContentsListing(
         name=name,

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from mcp_types import InputRequiredResult
 
+from dar_backup_mcp.archives import MAX_BACKUP_DEFINITION_LENGTH
 from dar_backup_mcp.definitions import (
     BackupDefinitionNotFoundError,
     BackupDefinitionReadError,
@@ -40,6 +41,20 @@ def test_list_backup_definition_names_returns_sorted_files(tmp_path: Path) -> No
 def test_list_backup_definition_names_handles_missing_directory(tmp_path: Path) -> None:
     """A missing BACKUP.D_DIR must return an empty list without raising."""
     assert list_backup_definition_names(tmp_path / "missing") == []
+
+
+def test_list_backup_definition_names_excludes_names_over_max_length(
+    tmp_path: Path,
+) -> None:
+    """Names longer than the definition cap must not be advertised."""
+    backup_d_dir = tmp_path / "backup.d"
+    backup_d_dir.mkdir()
+    (backup_d_dir / "normal-name").write_text("")
+    (backup_d_dir / ("x" * (MAX_BACKUP_DEFINITION_LENGTH + 1))).write_text("")
+
+    names = list_backup_definition_names(backup_d_dir)
+
+    assert names == ["normal-name"]
 
 
 def test_list_backup_definition_names_handles_none() -> None:

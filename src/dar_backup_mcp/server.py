@@ -3,7 +3,11 @@
 
 import argparse
 import asyncio
+import json
 import logging
+import time
+import uuid
+from contextvars import ContextVar
 from typing import Annotated, Any
 
 from hypercorn.asyncio import serve
@@ -12,6 +16,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dar_backup_mcp import __about__ as about
 from dar_backup_mcp.archive_listing import ArchiveContentsListing
@@ -29,6 +34,7 @@ from dar_backup_mcp.config import (
     ConfigError,
     DarBackupConfig,
     load_config,
+    set_allow_default_config,
     set_effective_config_file,
 )
 from dar_backup_mcp.definitions import (
@@ -64,6 +70,44 @@ PACKAGE_LOGGER_NAME = "dar_backup_mcp"
 
 logger = logging.getLogger(__name__)
 
+LOG_TOKEN_REQUEST = "MCP_REQUEST"
+LOG_TOKEN_RESULT = "MCP_RESULT"
+LOG_TOKEN_RESPONSE = "MCP_RESPONSE"
+LOG_TOKEN_WIDTH = 12
+MAX_LOG_FIELD_CHARS = 200
+MAX_REQUEST_BODY_BYTES = 1 * 1024 * 1024
+
+_REQUEST_START_NS: ContextVar[int | None] = ContextVar(
+    "dar_backup_mcp_request_start_ns",
+    default=None,
+)
+_REQUEST_ID: ContextVar[str | None] = ContextVar(
+    "dar_backup_mcp_request_id",
+    default=None,
+)
+
+
+def _request_duration_ms() -> int:
+    """Return elapsed request milliseconds, or 0 outside a request."""
+    start = _REQUEST_START_NS.get()
+    if start is None:
+        return 0
+    return max(0, (time.perf_counter_ns() - start) // 1_000_000)
+
+
+def _request_id_for_log() -> str:
+    """Return the current request id, or ``-`` outside a request."""
+    return _REQUEST_ID.get() or "-"
+
+
+def _truncate_log_field(value: object) -> str:
+    """Return a repr'd, length-capped representation for logging."""
+    text = repr(value)
+    if len(text) > MAX_LOG_FIELD_CHARS:
+        return text[: MAX_LOG_FIELD_CHARS - 3] + "..."
+    return text
+
+
 READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     idempotent_hint=True,
@@ -90,6 +134,12 @@ mcp = MCPServer(
 @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
 def ping() -> str:
     """Health check that confirms the dar-backup MCP server is reachable."""
+    logger.info(
+        "%-12s request_id=%s tool=ping result=pong duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        _request_duration_ms(),
+    )
     return "pong"
 
 
@@ -148,11 +198,22 @@ async def list_backup_definitions(
     limit = validate_limit(limit)
     offset = validate_offset(offset)
     names = await _read_backup_definitions()
-    return build_backup_definitions_listing(
+    result = build_backup_definitions_listing(
         names,
         limit=limit,
         offset=offset,
     )
+    logger.info(
+        "%-12s request_id=%s tool=list_backup_definitions total=%d "
+        "returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
 
 
 def _read_backup_definition_sync(
@@ -182,11 +243,21 @@ async def read_backup_definition(
     """Read the contents of one backup definition from BACKUP.D_DIR."""
     backup_definition = validate_backup_definition_name(backup_definition)
     max_content_bytes = _resolve_max_definition_content_bytes()
-    return await asyncio.to_thread(
+    result = await asyncio.to_thread(
         _read_backup_definition_sync,
         backup_definition,
         max_content_bytes,
     )
+    logger.info(
+        "%-12s request_id=%s tool=read_backup_definition name=%s "
+        "bytes=%d duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        _truncate_log_field(result.name),
+        result.size_bytes,
+        _request_duration_ms(),
+    )
+    return result
 
 
 def _list_archive_contents_sync(
@@ -235,12 +306,25 @@ async def list_archive_contents(
         if not filter:
             filter = None
     max_listing_chars = _resolve_max_archive_listing_chars()
-    return await asyncio.to_thread(
+    result = await asyncio.to_thread(
         _list_archive_contents_sync,
         name,
         max_listing_chars,
         filter,
     )
+    logger.info(
+        "%-12s request_id=%s tool=list_archive_contents name=%s filter=%s "
+        "lines=%d chars=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        _truncate_log_field(result.name),
+        _truncate_log_field(result.filter),
+        result.line_count,
+        result.returned_chars,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
 
 
 if _debug_tools_enabled():
@@ -320,7 +404,7 @@ async def list_archives(
     limit = validate_limit(limit)
     offset = validate_offset(offset)
     max_entries = _resolve_max_dir_entries()
-    return await asyncio.to_thread(
+    result = await asyncio.to_thread(
         _list_archives_sync,
         backup_definition=backup_definition,
         backup_type=backup_type,
@@ -328,6 +412,17 @@ async def list_archives(
         offset=offset,
         max_entries=max_entries,
     )
+    logger.info(
+        "%-12s request_id=%s tool=list_archives total=%d returned=%d "
+        "truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
 
 
 def _resolve_max_dir_entries() -> int:
@@ -397,11 +492,221 @@ def _build_transport_security() -> TransportSecuritySettings:
     )
 
 
+class _RequestLogMiddleware:
+    """Log one summary line per MCP HTTP request."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap an ASGI app with request logging.
+
+        Args:
+            app: The inner ASGI application.
+        """
+        self.app = app
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate unknown attributes to the wrapped ASGI app."""
+        return getattr(self.app, name)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Log the request before dispatching to the inner app."""
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        client = scope.get("client")
+        client_host = "-"
+        if isinstance(client, (tuple, list)) and client:
+            client_host = str(client[0])
+
+        request_id = str(uuid.uuid4())
+        _REQUEST_ID.set(request_id)
+
+        body, overflow = await self._read_request_body(receive)
+        if overflow:
+            logger.warning(
+                "Rejecting oversized MCP request body client=%s request_id=%s",
+                client_host,
+                request_id,
+            )
+            await self._send_plain_response(send, 413, b"request body too large")
+            self._log_response(client_host, None, request_id, 413)
+            return
+
+        parsed = self._parse_payload(body)
+        self._log_request(client_host, parsed, request_id)
+
+        _REQUEST_START_NS.set(time.perf_counter_ns())
+        body_sent = False
+        status = 0
+
+        async def wrapped_send(message: Message) -> None:
+            nonlocal status
+            if message.get("type") == "http.response.start":
+                status = int(message.get("status", 0))
+            await send(message)
+
+        async def replay_receive() -> Message:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {
+                    "type": "http.request",
+                    "body": body,
+                    "more_body": False,
+                }
+            return await receive()
+
+        await self.app(scope, replay_receive, wrapped_send)
+        self._log_response(client_host, parsed, request_id, status)
+
+    async def _read_request_body(self, receive: Receive) -> tuple[bytes, bool]:
+        """Buffer the HTTP request body up to the configured cap.
+
+        Args:
+            receive: ASGI receive callable.
+
+        Returns:
+            A tuple of the buffered body bytes and whether the body exceeded
+            the configured cap.
+        """
+        chunks: list[bytes] = []
+        total = 0
+        overflow = False
+        while True:
+            message = await receive()
+            message_type = message.get("type")
+            if message_type == "http.request":
+                chunk = message.get("body", b"")
+                if isinstance(chunk, (bytes, bytearray)):
+                    if total + len(chunk) > MAX_REQUEST_BODY_BYTES:
+                        overflow = True
+                        break
+                    chunks.append(bytes(chunk))
+                    total += len(chunk)
+                if not message.get("more_body", False):
+                    break
+            elif message_type == "http.disconnect":
+                break
+        return b"".join(chunks), overflow
+
+    async def _send_plain_response(
+        self,
+        send: Send,
+        status: int,
+        body: bytes,
+    ) -> None:
+        """Send a minimal plain-text HTTP response."""
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"text/plain"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    def _log_request(
+        self,
+        client: str,
+        parsed: tuple[str | None, str | None, str | None, str | None],
+        request_id: str,
+    ) -> None:
+        """Emit the request summary line from a parsed JSON-RPC payload."""
+        method, tool, user, args_summary = parsed
+        details = []
+        if method:
+            details.append(f"method={_truncate_log_field(method)}")
+        details.append(f"user={_truncate_log_field(user) if user else '-'}")
+        if tool:
+            details.append(f"tool={_truncate_log_field(tool)}")
+        if args_summary:
+            if len(args_summary) > MAX_LOG_FIELD_CHARS:
+                args_summary = args_summary[: MAX_LOG_FIELD_CHARS - 3] + "..."
+            details.append(f"args={args_summary}")
+        suffix = (" " + " ".join(details)) if details else ""
+        logger.info(
+            "%-12s request_id=%s client=%s%s",
+            LOG_TOKEN_REQUEST,
+            request_id,
+            client,
+            suffix,
+        )
+
+    def _log_response(
+        self,
+        client: str,
+        parsed: tuple[str | None, str | None, str | None, str | None] | None,
+        request_id: str,
+        status: int,
+    ) -> None:
+        """Emit the HTTP status line after the response completes."""
+        method: str | None = None
+        tool: str | None = None
+        if parsed is not None:
+            method, tool, _, _ = parsed
+        details = [f"status={status}"]
+        if method:
+            details.append(f"method={_truncate_log_field(method)}")
+        if tool:
+            details.append(f"tool={_truncate_log_field(tool)}")
+        logger.info(
+            "%-12s request_id=%s client=%s %s",
+            LOG_TOKEN_RESPONSE,
+            request_id,
+            client,
+            " ".join(details),
+        )
+
+    def _parse_payload(
+        self,
+        body: bytes,
+    ) -> tuple[str | None, str | None, str | None, str | None]:
+        """Extract method, tool, user, and args summary from a JSON-RPC body."""
+        method: str | None = None
+        tool: str | None = None
+        user: str | None = None
+        args_summary: str | None = None
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return method, tool, user, args_summary
+        if not isinstance(payload, dict):
+            return method, tool, user, args_summary
+
+        raw_method = payload.get("method")
+        if isinstance(raw_method, str):
+            method = raw_method
+        params = payload.get("params")
+        if not isinstance(params, dict):
+            return method, tool, user, args_summary
+
+        if method == "initialize":
+            client_info = params.get("clientInfo")
+            if isinstance(client_info, dict):
+                raw_name = client_info.get("name")
+                if isinstance(raw_name, str):
+                    user = raw_name
+        elif method == "tools/call":
+            raw_tool = params.get("name")
+            if isinstance(raw_tool, str):
+                tool = raw_tool
+            arguments = params.get("arguments")
+            if isinstance(arguments, dict):
+                args_summary = json.dumps(arguments, sort_keys=True, default=str)
+
+        return method, tool, user, args_summary
+
+
 def create_app() -> Any:
     """Build the ASGI application from the current environment settings."""
-    return mcp.streamable_http_app(
-        stateless_http=True,
-        transport_security=_build_transport_security(),
+    return _RequestLogMiddleware(
+        mcp.streamable_http_app(
+            stateless_http=True,
+            transport_security=_build_transport_security(),
+        )
     )
 
 
@@ -438,6 +743,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help="Log startup settings and enable DEBUG logging.",
+    )
+    parser.add_argument(
+        "--allow-default-config",
+        action="store_true",
+        help=(
+            "Allow the default dar-backup.conf path when no --config-file or "
+            f"{CONFIG_FILE_ENV_VAR} is provided."
+        ),
     )
     return parser
 
@@ -486,6 +799,8 @@ def _apply_startup_config(
     """
     if args.config_file:
         set_effective_config_file(args.config_file)
+    if args.allow_default_config:
+        set_allow_default_config(True)
     try:
         return load_config(args.config_file)
     except ConfigError as exc:

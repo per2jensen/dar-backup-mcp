@@ -16,6 +16,7 @@ def test_app_environment_reads_expected_values() -> None:
     app_env = AppEnvironment.from_environ(
         {
             "DAR_BACKUP_MCP_CONFIG_FILE": "/tmp/dar-backup.conf",
+            "DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG": "1",
             "DAR_BACKUP_MCP_HOST": "0.0.0.0",
             "DAR_BACKUP_MCP_PORT": "9000",
             "DAR_BACKUP_MCP_MAX_DIR_ENTRIES": "42",
@@ -27,6 +28,7 @@ def test_app_environment_reads_expected_values() -> None:
     )
 
     assert app_env.config_file == "/tmp/dar-backup.conf"
+    assert app_env.allow_default_config == "1"
     assert app_env.host == "0.0.0.0"
     assert app_env.port == "9000"
     assert app_env.max_dir_entries == "42"
@@ -41,6 +43,7 @@ def test_app_environment_applies_defaults() -> None:
     app_env = AppEnvironment.from_environ({})
 
     assert app_env.config_file is None
+    assert app_env.allow_default_config == "0"
     assert app_env.host == "127.0.0.1"
     assert app_env.port == "8000"
     assert app_env.max_dir_entries is None

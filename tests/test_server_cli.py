@@ -13,6 +13,7 @@ import dar_backup_mcp.config as config_module
 from dar_backup_mcp import __about__ as about
 from dar_backup_mcp.config import DarBackupConfig, load_config
 from dar_backup_mcp.environment import (
+    ALLOW_DEFAULT_CONFIG_ENV_VAR,
     CONFIG_FILE_ENV_VAR,
     MAX_ARCHIVE_LISTING_CHARS_ENV_VAR,
     MAX_DEFINITION_CONTENT_BYTES_ENV_VAR,
@@ -44,11 +45,14 @@ from dar_backup_mcp.validation import (
 def _isolate_effective_config_file() -> Iterator[None]:
     """Reset the process-wide config-file override between CLI tests."""
     original = config_module._effective_config_file
+    original_allow = config_module._allow_default_config
     config_module._effective_config_file = None
+    config_module._allow_default_config = False
     try:
         yield
     finally:
         config_module._effective_config_file = original
+        config_module._allow_default_config = original_allow
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +321,33 @@ def test_arg_parser_verbose_enabled_with_flag() -> None:
     parser = _build_arg_parser()
 
     assert parser.parse_args(["--verbose"]).verbose is True
+
+
+def test_arg_parser_allow_default_config_defaults_false_and_flag_enables() -> None:
+    """--allow-default-config must default to False and enable with the flag."""
+    parser = _build_arg_parser()
+
+    assert parser.parse_args([]).allow_default_config is False
+    assert parser.parse_args(["--allow-default-config"]).allow_default_config is True
+
+
+def test_apply_startup_config_allows_default_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """--allow-default-config must let startup load the default path."""
+    default_config = tmp_path / ".config" / "dar-backup" / "dar-backup.conf"
+    default_config.parent.mkdir(parents=True)
+    default_config.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(CONFIG_FILE_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLOW_DEFAULT_CONFIG_ENV_VAR, raising=False)
+    parser = _build_arg_parser()
+    args = parser.parse_args(["--allow-default-config"])
+
+    config = _apply_startup_config(parser, args)
+
+    assert config.config_file == default_config
 
 
 def _make_config(tmp_path: Path) -> DarBackupConfig:

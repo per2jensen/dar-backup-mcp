@@ -168,12 +168,39 @@ The script refuses to run as root, builds the wheel, installs it with
 directly, and no systemd unit or background process is left behind.
 
 With no `--config-file` argument, the script uses `DAR_BACKUP_CONFIG_FILE`
-when set, otherwise `~/.config/dar-backup/dar-backup.conf`. The bind host and
-port default to `127.0.0.1` and `8000`, and honour `DAR_BACKUP_MCP_HOST` and
+when set, and otherwise fails unless `--allow-default-config` or
+`DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG=1` opts in to the default
+`~/.config/dar-backup/dar-backup.conf`. The bind host and port default to
+`127.0.0.1` and `8000`, and honour `DAR_BACKUP_MCP_HOST` and
 `DAR_BACKUP_MCP_PORT` when set. `MCP_ALLOWED_HOSTS` is passed through to the
 server when set. Pass `--verbose` to forward the flag to the server and log
 its startup settings. Run `./scripts/deploy-user.sh --help` for the full
 option list.
+
+## Smoke testing the running server
+
+With the foreground server running, exercise the read tools and print concise
+summaries with:
+
+```bash
+./scripts/tools-smoke.sh
+```
+
+The script defaults to `http://127.0.0.1:8000/mcp` and fails fast when the
+server is unreachable or a tool returns an error. Pass an endpoint as the
+first argument, or set `DAR_BACKUP_MCP_URL`, to target another server. Each
+incoming request is logged on the server side with the client address,
+client name (when the client sends `initialize`), MCP method, and tool name.
+
+Three stable, searchable log tokens are emitted for every request:
+
+- `MCP_REQUEST` - one line per inbound request with client, user, method,
+  tool, and arguments.
+- `MCP_RESULT` - one line per completed tool call with its result summary.
+- `MCP_RESPONSE` - one line per completed response with the HTTP status.
+
+Every line carries a server-generated `request_id` UUID at a fixed column, so
+the three lines for one request can be paired by eye or with `grep`.
 
 ## Connecting Codex to the Local MCP Server
 

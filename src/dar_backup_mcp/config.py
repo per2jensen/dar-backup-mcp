@@ -17,13 +17,18 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dar_backup_mcp.environment import AppEnvironment
+from dar_backup_mcp.environment import (
+    ALLOW_DEFAULT_CONFIG_ENV_VAR,
+    CONFIG_FILE_ENV_VAR,
+    AppEnvironment,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_FILE = "~/.config/dar-backup/dar-backup.conf"
 
 _effective_config_file: Path | None = None
+_allow_default_config: bool = False
 
 
 class ConfigError(RuntimeError):
@@ -56,13 +61,35 @@ def _resolve_config_path(config_file: str | os.PathLike[str] | None) -> Path:
     if not raw:
         if _effective_config_file is not None:
             return _effective_config_file
-        raw = AppEnvironment.from_environ().config_file or ""
-    if not raw:
-        raw = DEFAULT_CONFIG_FILE
+        app_env = AppEnvironment.from_environ()
+        raw = app_env.config_file or ""
+        if not raw:
+            if not _allow_default_config and not _is_truthy(
+                app_env.allow_default_config
+            ):
+                raise ConfigError(
+                    "no configuration file specified; pass --config-file, set "
+                    f"{CONFIG_FILE_ENV_VAR}, or opt in to the default with "
+                    f"--allow-default-config or {ALLOW_DEFAULT_CONFIG_ENV_VAR}=1"
+                )
+            raw = DEFAULT_CONFIG_FILE
     if not raw.strip():
         raise ConfigError("Configuration file path must not be empty")
     expanded = os.path.expanduser(os.path.expandvars(raw))
     return Path(expanded)
+
+
+def _is_truthy(value: str) -> bool:
+    """Return True for common truthy environment-variable values.
+
+    Args:
+        value: Raw environment-variable string.
+
+    Returns:
+        True when the value is one of ``1``, ``true``, or ``yes``
+        (case-insensitive).
+    """
+    return value.strip().lower() in ("1", "true", "yes")
 
 
 def set_effective_config_file(config_file: str | os.PathLike[str]) -> None:
@@ -87,6 +114,18 @@ def set_effective_config_file(config_file: str | os.PathLike[str]) -> None:
     if _effective_config_file is not None:
         raise RuntimeError("Effective config file is already set")
     _effective_config_file = Path(os.path.expanduser(os.path.expandvars(str(raw))))
+
+
+def set_allow_default_config(allowed: bool = True) -> None:
+    """Record whether resolution may fall back to the default config path.
+
+    Args:
+        allowed: When True, permit the default config path when no explicit
+            path or environment variable is configured.
+    """
+    global _allow_default_config
+
+    _allow_default_config = bool(allowed)
 
 
 def _expand_path(raw: str | None) -> str | None:

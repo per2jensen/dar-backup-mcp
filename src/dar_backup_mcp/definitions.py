@@ -169,6 +169,13 @@ def list_backup_definition_names(
                     continue
 
                 if is_regular_file:
+                    if len(entry.name) > MAX_BACKUP_DEFINITION_LENGTH:
+                        logger.debug(
+                            "Skipping BACKUP.D_DIR entry %s longer than %d characters",
+                            entry.name,
+                            MAX_BACKUP_DEFINITION_LENGTH,
+                        )
+                        continue
                     names.append(entry.name)
     except OSError as exc:
         logger.warning("BACKUP.D_DIR could not be read: %s: %s", directory, exc)

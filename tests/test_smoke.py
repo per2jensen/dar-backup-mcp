@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import shutil
 import socket
 import subprocess
@@ -19,7 +20,16 @@ from hypercorn.config import Config
 from hypercorn.typing import Framework
 
 from dar_backup_mcp.archives import MAX_BACKUP_DEFINITION_LENGTH
-from dar_backup_mcp.server import create_app, list_archives, mcp
+from dar_backup_mcp.server import (
+    MAX_LOG_FIELD_CHARS,
+    MAX_REQUEST_BODY_BYTES,
+    _truncate_log_field,
+    create_app,
+    list_archives,
+    list_backup_definitions,
+    mcp,
+    ping,
+)
 
 
 def _get_free_port() -> int:
@@ -537,3 +547,111 @@ async def test_list_archive_contents_tool_end_to_end(
     assert content["name"] == name
     assert "file1.txt" in content["content"]
     assert content["truncated"] is False
+
+
+def test_ping_logs_result_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A valid ping call must emit a concise result log line."""
+    with caplog.at_level(logging.INFO):
+        ping()
+
+    assert "request_id=- tool=ping result=pong duration_ms=" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_invalid_tool_call_does_not_log_result(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Invalid tool inputs must fail validation before any result is logged."""
+    with caplog.at_level(logging.INFO), pytest.raises(ValueError):
+        await list_backup_definitions(limit=0)
+
+    assert "MCP_RESULT" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_request_logging_records_client_method_and_tool(
+    http2_server_url: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each MCP request must be logged with client, method, and tool."""
+    caplog.set_level(logging.INFO)
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        init_resp = await client.post(
+            http2_server_url,
+            headers=headers,
+            json=_initialize_payload("pytest-log"),
+        )
+        assert init_resp.status_code == 200
+
+        ping_resp = await client.post(
+            http2_server_url,
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "ping", "arguments": {}},
+            },
+        )
+        assert ping_resp.status_code == 200
+
+    # The request line is emitted after the response finishes, which can race
+    # with the client returning. Poll briefly so the server task can flush it.
+    for _ in range(100):
+        if "method='tools/call'" in caplog.text:
+            break
+        await asyncio.sleep(0.02)
+
+    assert "MCP_REQUEST" in caplog.text
+    assert "method='initialize'" in caplog.text
+    assert "user='pytest-log'" in caplog.text
+    assert "method='tools/call'" in caplog.text
+    assert "tool='ping'" in caplog.text
+    assert "MCP_RESPONSE" in caplog.text
+    assert "status=200" in caplog.text
+    assert "request_id=" in caplog.text
+
+
+def test_truncate_log_field_escapes_newlines() -> None:
+    """User-controlled log fields must not inject raw new lines."""
+    rendered = _truncate_log_field("a\nb")
+
+    assert rendered == repr("a\nb")
+    assert "\\n" in rendered
+    assert "\n" not in rendered
+
+
+def test_truncate_log_field_caps_long_values() -> None:
+    """Oversized log fields must be truncated to a safe length."""
+    rendered = _truncate_log_field("x" * 1000)
+
+    assert len(rendered) <= MAX_LOG_FIELD_CHARS
+    assert rendered.endswith("...")
+
+
+@pytest.mark.anyio
+async def test_oversized_request_body_is_rejected(
+    http2_server_url: str,
+) -> None:
+    """A request body over the cap must be rejected with HTTP 413."""
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    oversized = b"x" * (MAX_REQUEST_BODY_BYTES + 1)
+
+    async with httpx2.AsyncClient(http1=False, http2=True) as client:
+        response = await client.post(
+            http2_server_url,
+            headers=headers,
+            content=oversized,
+        )
+
+    assert response.status_code == 413

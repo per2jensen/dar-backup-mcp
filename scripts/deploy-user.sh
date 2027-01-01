@@ -15,22 +15,25 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: deploy-user.sh [-h|--help] [--config-file PATH] [--host HOST] [--port PORT] [--verbose]
+Usage: deploy-user.sh [-h|--help] [--config-file PATH] [--host HOST] [--port PORT] [--verbose] [--allow-default-config]
 
 Build the dar-backup-mcp wheel, install it as a uv tool for the current user,
 and run the MCP server in the foreground.
 
 Options:
   --config-file PATH  dar-backup.conf to load
-                      (default: $DAR_BACKUP_CONFIG_FILE or
-                      ~/.config/dar-backup/dar-backup.conf)
+                      (default: $DAR_BACKUP_CONFIG_FILE)
   --host HOST         Bind host (default: $DAR_BACKUP_MCP_HOST or 127.0.0.1)
   --port PORT         Bind port, 1-65535
                       (default: $DAR_BACKUP_MCP_PORT or 8000)
   --verbose           Log server startup settings (forwarded to the server)
+  --allow-default-config
+                      Allow the default dar-backup.conf path when no config
+                      file is set (forwarded to the server)
   -h, --help          Show this help and exit
 
-MCP_ALLOWED_HOSTS is passed through to the server when set.
+MCP_ALLOWED_HOSTS is passed through to the server when set. Set
+DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG=1 to allow the default config path.
 EOF
 }
 
@@ -40,6 +43,7 @@ CONFIG_FILE=""
 HOST="${DAR_BACKUP_MCP_HOST:-127.0.0.1}"
 PORT="${DAR_BACKUP_MCP_PORT:-8000}"
 VERBOSE=""
+ALLOW_DEFAULT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -75,6 +79,10 @@ while [[ $# -gt 0 ]]; do
       VERBOSE="1"
       shift
       ;;
+    --allow-default-config)
+      ALLOW_DEFAULT="1"
+      shift
+      ;;
     *)
       >&2 echo "ERROR: unknown argument '$1'."
       usage >&2
@@ -107,18 +115,30 @@ if [[ -z "$CONFIG_FILE" ]]; then
   CONFIG_FILE="${DAR_BACKUP_CONFIG_FILE:-}"
 fi
 
-if [[ -z "$CONFIG_FILE" ]]; then
-  CONFIG_FILE="${HOME}/.config/dar-backup/dar-backup.conf"
+if [[ -z "$ALLOW_DEFAULT" ]]; then
+  case "${DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG:-}" in
+    1|true|yes|TRUE|YES)
+      ALLOW_DEFAULT="1"
+      ;;
+  esac
 fi
 
-CONFIG_FILE="${CONFIG_FILE/#\~/${HOME}}"
-if [[ ! -f "$CONFIG_FILE" || ! -r "$CONFIG_FILE" ]]; then
-  >&2 echo "ERROR: configuration file does not exist or is not readable: $CONFIG_FILE"
+if [[ -z "$CONFIG_FILE" && -z "$ALLOW_DEFAULT" ]]; then
+  >&2 echo "ERROR: no configuration file specified."
+  >&2 echo "Pass --config-file PATH or set DAR_BACKUP_CONFIG_FILE, or opt in to"
+  >&2 echo "the default with --allow-default-config or DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG=1."
   exit 2
 fi
 
-CONFIG_DIR="$(cd "$(dirname "$CONFIG_FILE")" && pwd)"
-CONFIG_FILE="${CONFIG_DIR}/$(basename "$CONFIG_FILE")"
+if [[ -n "$CONFIG_FILE" ]]; then
+  CONFIG_FILE="${CONFIG_FILE/#\~/${HOME}}"
+  if [[ ! -f "$CONFIG_FILE" || ! -r "$CONFIG_FILE" ]]; then
+    >&2 echo "ERROR: configuration file does not exist or is not readable: $CONFIG_FILE"
+    exit 2
+  fi
+  CONFIG_DIR="$(cd "$(dirname "$CONFIG_FILE")" && pwd)"
+  CONFIG_FILE="${CONFIG_DIR}/$(basename "$CONFIG_FILE")"
+fi
 
 printf '1. Building wheel in %s...\n' "$REPO_ROOT"
 rm -rf "${REPO_ROOT}/dist"
@@ -152,7 +172,14 @@ fi
 
 printf '3. Starting dar-backup-mcp in the foreground (Ctrl+C to stop).\n'
 printf 'MCP endpoint: http://%s:%s/mcp\n' "$HOST" "$PORT"
-SERVER_ARGS=(--config-file "$CONFIG_FILE" --host "$HOST" --port "$PORT")
+SERVER_ARGS=()
+if [[ -n "$CONFIG_FILE" ]]; then
+  SERVER_ARGS+=(--config-file "$CONFIG_FILE")
+fi
+SERVER_ARGS+=(--host "$HOST" --port "$PORT")
+if [[ -n "$ALLOW_DEFAULT" ]]; then
+  SERVER_ARGS+=(--allow-default-config)
+fi
 if [[ "$VERBOSE" == "1" ]]; then
   SERVER_ARGS+=(--verbose)
 fi

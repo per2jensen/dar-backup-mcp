@@ -24,6 +24,15 @@ or see the included `LICENSE` file.
   license string.
 - `--verbose` CLI flag that logs a startup settings block and enables `DEBUG`
   logging.
+- `--allow-default-config` CLI flag and
+  `DAR_BACKUP_MCP_ALLOW_DEFAULT_CONFIG` environment variable for explicitly
+  opting in to the default config path.
+- `scripts/tools-smoke.sh` script for exercising the read tools against a
+  running server.
+- ASGI request logging with stable `MCP_REQUEST`, `MCP_RESULT`, and
+  `MCP_RESPONSE` search tokens carrying client address, client name, MCP
+  method, tool name, result summaries, HTTP status, and a server-generated
+  `request_id` UUID aligned to a fixed column for correlation.
 - `list_archives` MCP tool that lists DAR archives from the configured
   `BACKUP_DIR` with backup definition and backup type filters plus offset and
   limit pagination.
@@ -48,6 +57,10 @@ or see the included `LICENSE` file.
 
 ### Security
 
+- Cap the request body buffered for request logging at 1 MiB and reject larger
+  bodies with HTTP 413.
+- Require explicit opt-in before falling back to the default
+  `dar-backup.conf` path.
 - Reject backup definition filters longer than 30 characters.
 - Cap per-call directory scanning with `DAR_BACKUP_MCP_MAX_DIR_ENTRIES`
   (default 100000).
@@ -84,6 +97,12 @@ or see the included `LICENSE` file.
 
 ### Changed
 
+- Quote remote arguments safely in `scripts/build-deploy.sh` for POSIX remote
+  shells.
+- Make the CA certificate optional in `scripts/smoke-test-mcp.sh` and fall back
+  to the system trust store.
+- Refuse silent fallback to `~/.config/dar-backup/dar-backup.conf` without an
+  explicit opt-in.
 - Switch the build backend from `uv_build` to `hatchling` and source the
   package version from `__about__.py`.
 - Always log the resolved `dar-backup.conf` path and MCP endpoint at startup.
