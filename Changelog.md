@@ -18,6 +18,12 @@ or see the included `LICENSE` file.
 
 ### Added
 
+- `scripts/deploy-user.sh` foreground deployment script that builds the wheel,
+  installs it as a uv tool for the current user, and starts the MCP server.
+- `src/dar_backup_mcp/__about__.py` module holding the version, author, and
+  license string.
+- `--verbose` CLI flag that logs a startup settings block and enables `DEBUG`
+  logging.
 - `list_archives` MCP tool that lists DAR archives from the configured
   `BACKUP_DIR` with backup definition and backup type filters plus offset and
   limit pagination.
@@ -78,6 +84,14 @@ or see the included `LICENSE` file.
 
 ### Changed
 
+- Switch the build backend from `uv_build` to `hatchling` and source the
+  package version from `__about__.py`.
+- Always log the resolved `dar-backup.conf` path and MCP endpoint at startup.
+- Add `--verbose` forwarding to `scripts/deploy-user.sh`.
+- Change `scripts/deploy-user.sh` to resolve its config file from
+  `DAR_BACKUP_CONFIG_FILE` instead of `DAR_BACKUP_MCP_CONFIG_FILE`.
+- Clarify the MCP `instructions` string and `ping` tool description for agent
+  discovery.
 - Rename the `list_archives` input parameter and result field from `definition`
   to `backup_definition`.
 - Fix mypy errors in archive type propagation, HTTP/2 smoke-test ASGI typing,
@@ -95,6 +109,8 @@ or see the included `LICENSE` file.
 
 ### Documentation
 
+- Add local foreground deployment and Codex MCP client configuration sections
+  to `doc/DEV.md`.
 - Add `doc/config.md` describing config discovery, settings, and an example
   `dar-backup.conf`.
 - Add `doc/environment-and-security.md` describing the environment trust model

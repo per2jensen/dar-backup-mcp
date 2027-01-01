@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import logging
 from typing import Annotated, Any
 
 from hypercorn.asyncio import serve
@@ -12,6 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
+from dar_backup_mcp import __about__ as about
 from dar_backup_mcp.archive_listing import ArchiveContentsListing
 from dar_backup_mcp.archive_listing import list_archive_contents as run_archive_listing
 from dar_backup_mcp.archives import (
@@ -23,7 +25,12 @@ from dar_backup_mcp.archives import (
     validate_archive_filters,
     validate_archive_name,
 )
-from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
+from dar_backup_mcp.config import (
+    ConfigError,
+    DarBackupConfig,
+    load_config,
+    set_effective_config_file,
+)
 from dar_backup_mcp.definitions import (
     BackupDefinitionContents,
     BackupDefinitionsListing,
@@ -53,6 +60,10 @@ from dar_backup_mcp.validation import (
     validate_offset,
 )
 
+PACKAGE_LOGGER_NAME = "dar_backup_mcp"
+
+logger = logging.getLogger(__name__)
+
 READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     idempotent_hint=True,
@@ -61,21 +72,24 @@ READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
 
 mcp = MCPServer(
     "dar-backup",
-    version="0.1.0",
+    version=about.__version__,
     instructions=(
         "Use this server to inspect Disk Archive (dar) backups managed by "
         "dar-backup. Each backup definition produces archives named "
-        "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>; use "
-        "list_backup_definitions to discover valid names, then list_archives "
-        "with backup_definition and backup_type filters, and "
-        "read_backup_definition to fetch a definition's contents."
+        "<backup_definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>. Use "
+        "list_backup_definitions (also available as the "
+        "dar://backup-definitions resource) to discover valid names, "
+        "list_archives with backup_definition and backup_type filters, "
+        "read_backup_definition to fetch a definition's contents, and "
+        "list_archive_contents with an optional literal filter to inspect "
+        "one archive's entries. Use ping to verify the server is reachable."
     ),
 )
 
 
 @mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
 def ping() -> str:
-    """Health check tool to verify MCP HTTP/2 connectivity."""
+    """Health check that confirms the dar-backup MCP server is reachable."""
     return "pong"
 
 
@@ -420,6 +434,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=app_env.port,
         help="Port to bind (default: 8000).",
     )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Log startup settings and enable DEBUG logging.",
+    )
     return parser
 
 
@@ -448,7 +467,7 @@ def _validate_port(parser: argparse.ArgumentParser, raw_port: str) -> int:
 def _apply_startup_config(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
-) -> None:
+) -> DarBackupConfig:
     """Apply the CLI config-file selection and validate it loads.
 
     The CLI path is recorded through :func:`set_effective_config_file` rather
@@ -459,15 +478,74 @@ def _apply_startup_config(
         parser: CLI parser used to report a clean usage error.
         args: Parsed server CLI arguments.
 
+    Returns:
+        The validated dar-backup configuration.
+
     Raises:
         SystemExit: If the selected config file cannot be loaded.
     """
     if args.config_file:
         set_effective_config_file(args.config_file)
     try:
-        load_config(args.config_file)
+        return load_config(args.config_file)
     except ConfigError as exc:
         parser.error(str(exc))
+
+
+def _configure_logging(verbose: bool) -> None:
+    """Configure logging for the dar-backup-mcp package.
+
+    The MCP SDK installs an INFO handler on the root logger when the server is
+    constructed, so non-verbose startup messages already reach stderr through
+    it. With ``--verbose``, attach a dedicated DEBUG handler to the package
+    logger and stop propagation so records are not printed twice.
+
+    Args:
+        verbose: When True, enable DEBUG level logging.
+    """
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    for handler in list(package_logger.handlers):
+        package_logger.removeHandler(handler)
+    if not verbose:
+        package_logger.setLevel(logging.NOTSET)
+        package_logger.propagate = True
+        return
+    package_logger.setLevel(logging.DEBUG)
+    package_logger.propagate = False
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.DEBUG)
+    handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+    package_logger.addHandler(handler)
+
+
+def _log_startup(
+    config: DarBackupConfig,
+    host: str,
+    port: int,
+    verbose: bool,
+) -> None:
+    """Log startup details to stderr.
+
+    Args:
+        config: Resolved dar-backup configuration.
+        host: Bind host.
+        port: Validated bind port.
+        verbose: When True, log the full startup settings block.
+    """
+    if verbose:
+        logger.info("========== Startup Settings ==========")
+        logger.info("dar-backup-mcp: %s", about.__version__)
+        logger.info("Bind:           %s:%s", host, port)
+        logger.info("Config file:    %s", config.config_file)
+        logger.info("BACKUP_DIR:     %s", config.backup_dir)
+        logger.info(
+            "BACKUP.D_DIR:   %s",
+            config.backup_d_dir if config.backup_d_dir is not None else "(not set)",
+        )
+        logger.info("=====================================")
+    else:
+        logger.info("Config file: %s", config.config_file)
+    logger.info("MCP endpoint: http://%s:%s/mcp", host, port)
 
 
 def main() -> None:
@@ -475,7 +553,9 @@ def main() -> None:
     parser = _build_arg_parser()
     args = parser.parse_args()
     port = _validate_port(parser, args.port)
-    _apply_startup_config(parser, args)
+    _configure_logging(args.verbose)
+    startup_config = _apply_startup_config(parser, args)
+    _log_startup(startup_config, args.host, port, args.verbose)
 
     config = Config()
     config.bind = [f"{args.host}:{port}"]

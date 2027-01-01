@@ -70,7 +70,8 @@ handshake so agents know what `dar-backup` is and how archive names are formed.
 
 The configuration file defaults to `~/.config/dar-backup/dar-backup.conf`. Set
 `DAR_BACKUP_MCP_CONFIG_FILE` to override it, or pass `--config-file` when
-starting the server. The server also accepts `--host` and `--port`.
+starting the server. The server also accepts `--host`, `--port`, and
+`--verbose`.
 
 ## License
 

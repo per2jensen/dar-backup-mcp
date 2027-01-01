@@ -171,6 +171,26 @@ async def test_read_only_tools_advertise_complete_annotations(
 
 
 @pytest.mark.anyio
+async def test_ping_tool_describes_server_health_check() -> None:
+    """The ping tool must describe a server health check."""
+    tools = await mcp.list_tools()
+    ping_tool = next(item for item in tools if item.name == "ping")
+
+    assert ping_tool.description is not None
+    assert "health" in ping_tool.description.lower()
+
+
+@pytest.mark.anyio
+async def test_ping_tool_does_not_claim_transport_connectivity() -> None:
+    """The ping tool must not claim HTTP/2 transport connectivity."""
+    tools = await mcp.list_tools()
+    ping_tool = next(item for item in tools if item.name == "ping")
+
+    assert ping_tool.description is not None
+    assert "HTTP/2 connectivity" not in ping_tool.description
+
+
+@pytest.mark.anyio
 async def test_list_archives_schema_uses_shared_definition_length() -> None:
     """The tool schema must use the same definition-length constant as validation."""
     tools = await mcp.list_tools()
@@ -260,6 +280,9 @@ async def test_http2_initialize_and_ping(http2_server_url: str) -> None:
             "version": "0.1.0",
         }
         assert "backup definition" in init_data["result"]["instructions"]
+        assert "list_archive_contents" in init_data["result"]["instructions"]
+        assert "ping" in init_data["result"]["instructions"]
+        assert "dar://backup-definitions" in init_data["result"]["instructions"]
 
         # Call the `ping` tool after completing the handshake.
         ping_payload = {

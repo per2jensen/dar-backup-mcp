@@ -66,6 +66,7 @@ trust model and the child-process environment allowlist.
 | `--config-file PATH` | Load `PATH` instead of `DAR_BACKUP_MCP_CONFIG_FILE` or the default. |
 | `--host HOST` | Bind to `HOST` instead of `DAR_BACKUP_MCP_HOST` or `127.0.0.1`. |
 | `--port PORT` | Bind to `PORT` instead of `DAR_BACKUP_MCP_PORT` or `8000`. |
+| `--verbose` | Log startup settings (including the config file path) and enable `DEBUG` logging. |
 | `-h`, `--help` | Print usage information and exit. |
 
 ## Example config file

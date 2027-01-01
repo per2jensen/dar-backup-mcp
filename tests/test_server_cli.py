@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2027-2027 Per Jensen
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import logging
 import os
 import sys
 from collections.abc import Iterator
@@ -9,7 +10,8 @@ from pathlib import Path
 import pytest
 
 import dar_backup_mcp.config as config_module
-from dar_backup_mcp.config import load_config
+from dar_backup_mcp import __about__ as about
+from dar_backup_mcp.config import DarBackupConfig, load_config
 from dar_backup_mcp.environment import (
     CONFIG_FILE_ENV_VAR,
     MAX_ARCHIVE_LISTING_CHARS_ENV_VAR,
@@ -17,12 +19,16 @@ from dar_backup_mcp.environment import (
     MAX_DIR_ENTRIES_ENV_VAR,
 )
 from dar_backup_mcp.server import (
+    PACKAGE_LOGGER_NAME,
     _apply_startup_config,
     _build_arg_parser,
+    _configure_logging,
+    _log_startup,
     _resolve_max_archive_listing_chars,
     _resolve_max_definition_content_bytes,
     _resolve_max_dir_entries,
     main,
+    mcp,
 )
 from dar_backup_mcp.validation import (
     DEFAULT_MAX_ARCHIVE_LISTING_CHARS,
@@ -43,6 +49,22 @@ def _isolate_effective_config_file() -> Iterator[None]:
         yield
     finally:
         config_module._effective_config_file = original
+
+
+@pytest.fixture(autouse=True)
+def _isolate_package_logging() -> Iterator[None]:
+    """Reset the package logger state between CLI tests."""
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    original_handlers = list(package_logger.handlers)
+    original_level = package_logger.level
+    original_propagate = package_logger.propagate
+    package_logger.handlers = []
+    try:
+        yield
+    finally:
+        package_logger.handlers = original_handlers
+        package_logger.setLevel(original_level)
+        package_logger.propagate = original_propagate
 
 
 def test_main_rejects_non_numeric_port_env(
@@ -276,3 +298,96 @@ def test_resolve_max_archive_listing_chars_rejects_invalid_env(
 
     with pytest.raises(ValueError, match=message):
         _resolve_max_archive_listing_chars()
+
+
+def test_server_version_comes_from_about_module() -> None:
+    """The MCP server must advertise the version stored in __about__.py."""
+    assert mcp.version == about.__version__
+
+
+def test_arg_parser_verbose_disabled_by_default() -> None:
+    """--verbose must default to False."""
+    parser = _build_arg_parser()
+
+    assert parser.parse_args([]).verbose is False
+
+
+def test_arg_parser_verbose_enabled_with_flag() -> None:
+    """--verbose must be enabled when the flag is supplied."""
+    parser = _build_arg_parser()
+
+    assert parser.parse_args(["--verbose"]).verbose is True
+
+
+def _make_config(tmp_path: Path) -> DarBackupConfig:
+    """Build a resolved config for startup-logging tests."""
+    return DarBackupConfig(
+        config_file=tmp_path / "dar-backup.conf",
+        backup_dir=tmp_path / "backups",
+        backup_d_dir=tmp_path / "backup.d",
+    )
+
+
+def test_log_startup_always_logs_config_file(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The config file must be logged even without --verbose."""
+    config = _make_config(tmp_path)
+
+    with caplog.at_level(logging.INFO):
+        _log_startup(config, "127.0.0.1", 8000, verbose=False)
+
+    assert f"Config file: {config.config_file}" in caplog.text
+
+
+def test_log_startup_omits_settings_block_without_verbose(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without --verbose the detailed startup settings block is not logged."""
+    config = _make_config(tmp_path)
+
+    with caplog.at_level(logging.INFO):
+        _log_startup(config, "127.0.0.1", 8000, verbose=False)
+
+    assert "Startup Settings" not in caplog.text
+    assert "BACKUP_DIR" not in caplog.text
+
+
+def test_log_startup_includes_settings_block_with_verbose(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With --verbose the startup settings block is logged."""
+    config = _make_config(tmp_path)
+
+    with caplog.at_level(logging.INFO):
+        _log_startup(config, "127.0.0.1", 8000, verbose=True)
+
+    assert "Startup Settings" in caplog.text
+    assert f"BACKUP_DIR:     {config.backup_dir}" in caplog.text
+    assert f"Config file:    {config.config_file}" in caplog.text
+
+
+def test_configure_logging_verbose_attaches_handler_and_stops_propagation() -> None:
+    """--verbose must attach a DEBUG handler and stop root propagation."""
+    _configure_logging(True)
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+
+    assert package_logger.propagate is False
+    assert package_logger.level == logging.DEBUG
+    assert len(package_logger.handlers) == 1
+    assert package_logger.handlers[0].level == logging.DEBUG
+
+
+def test_configure_logging_non_verbose_clears_handler_and_restores_propagation() -> (
+    None
+):
+    """Non-verbose mode must remove the appender and restore root propagation."""
+    _configure_logging(True)
+    _configure_logging(False)
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+
+    assert package_logger.propagate is True
+    assert package_logger.handlers == []

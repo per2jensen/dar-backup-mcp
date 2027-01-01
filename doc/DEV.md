@@ -152,3 +152,40 @@ uv tool install dist/dar_backup_mcp-*.whl --force
 # Or run directly without a persistent install
 uvx --from . dar-backup-mcp
 ```
+
+## Running Locally as the Current User
+
+For local development against a specific `dar-backup.conf`, build and install
+the wheel as a user tool and run the server in the foreground:
+
+```bash
+./scripts/deploy-user.sh --config-file ~/path/to/dar-backup.conf
+```
+
+The script refuses to run as root, builds the wheel, installs it with
+`uv tool install --force` for the current user, and then starts
+`dar-backup-mcp` in the foreground with `exec`. Ctrl+C stops the server
+directly, and no systemd unit or background process is left behind.
+
+With no `--config-file` argument, the script uses `DAR_BACKUP_CONFIG_FILE`
+when set, otherwise `~/.config/dar-backup/dar-backup.conf`. The bind host and
+port default to `127.0.0.1` and `8000`, and honour `DAR_BACKUP_MCP_HOST` and
+`DAR_BACKUP_MCP_PORT` when set. `MCP_ALLOWED_HOSTS` is passed through to the
+server when set. Pass `--verbose` to forward the flag to the server and log
+its startup settings. Run `./scripts/deploy-user.sh --help` for the full
+option list.
+
+## Connecting Codex to the Local MCP Server
+
+While the foreground server is running, point Codex at the Streamable HTTP
+endpoint by adding this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.dar-backup-mcp]
+url = "http://127.0.0.1:8000/mcp"
+```
+
+Restart Codex after saving the file. The server's DNS rebinding protection
+allows `127.0.0.1` by default, so no `MCP_ALLOWED_HOSTS` value is needed for a
+localhost connection. If the server is bound to another interface or reached
+through a reverse proxy, start it with a matching `MCP_ALLOWED_HOSTS` value.
