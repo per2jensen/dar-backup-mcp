@@ -17,10 +17,13 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dar_backup_mcp.environment import AppEnvironment
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_FILE = "~/.config/dar-backup/dar-backup.conf"
-CONFIG_FILE_ENV_VAR = "DAR_BACKUP_MCP_CONFIG_FILE"
+
+_effective_config_file: Path | None = None
 
 
 class ConfigError(RuntimeError):
@@ -37,11 +40,11 @@ class DarBackupConfig:
 
 
 def _resolve_config_path(config_file: str | os.PathLike[str] | None) -> Path:
-    """Return the config path from the argument, environment, or default.
+    """Return the config path from the argument, process setting, env, or default.
 
     Args:
-        config_file: Explicit config path, or None to use the environment
-            variable and default in that order.
+        config_file: Explicit config path, or None to use the process setting,
+            DAR_BACKUP_MCP_CONFIG_FILE, and default in that order.
 
     Returns:
         Expanded config file path.
@@ -51,13 +54,39 @@ def _resolve_config_path(config_file: str | os.PathLike[str] | None) -> Path:
     """
     raw = os.fspath(config_file) if config_file is not None else ""
     if not raw:
-        raw = os.environ.get(CONFIG_FILE_ENV_VAR, "")
+        if _effective_config_file is not None:
+            return _effective_config_file
+        raw = AppEnvironment.from_environ().config_file or ""
     if not raw:
         raw = DEFAULT_CONFIG_FILE
     if not raw.strip():
         raise ConfigError("Configuration file path must not be empty")
     expanded = os.path.expanduser(os.path.expandvars(raw))
     return Path(expanded)
+
+
+def set_effective_config_file(config_file: str | os.PathLike[str]) -> None:
+    """Record the config file selected on the CLI for the process lifetime.
+
+    The value is held in process state instead of being written back into
+    ``os.environ``, so later ``load_config()`` calls inside tool handlers see
+    the CLI selection without sharing or mutating the process environment.
+
+    Args:
+        config_file: Config file path selected by ``--config-file``.
+
+    Raises:
+        ValueError: If config_file is empty.
+        RuntimeError: If an effective config file is already set.
+    """
+    global _effective_config_file
+
+    raw = os.fspath(config_file)
+    if not str(raw).strip():
+        raise ValueError("Configuration file path must not be empty")
+    if _effective_config_file is not None:
+        raise RuntimeError("Effective config file is already set")
+    _effective_config_file = Path(os.path.expanduser(os.path.expandvars(str(raw))))
 
 
 def _expand_path(raw: str | None) -> str | None:
@@ -72,7 +101,8 @@ def load_config(config_file: str | os.PathLike[str] | None = None) -> DarBackupC
 
     Args:
         config_file: Optional explicit path to dar-backup.conf. Falls back to
-            DAR_BACKUP_MCP_CONFIG_FILE and then the dar-backup default.
+            the process-wide CLI setting, DAR_BACKUP_MCP_CONFIG_FILE, and then
+            the dar-backup default in that order.
 
     Returns:
         A resolved DarBackupConfig with the directories needed by MCP tools.

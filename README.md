@@ -22,6 +22,7 @@ I do have a private demo set up with mcp server running behind an haproxy on a r
 *   **[Design Document (`doc/DESIGN.md`)](doc/DESIGN.md):** Streamable HTTP over HTTP/2 (`h2`/`h2c`), HAProxy reverse-proxy configuration, DNS rebinding protection, and OpenShift `Route` portability.
 *   **[Development Setup (`doc/DEV.md`)](doc/DEV.md):** Local Python 3.12+ setup with `uv`, running Hypercorn, `curl` HTTP/2 streaming tests, and `pytest`.
 *   **[Configuration (`doc/config.md`)](doc/config.md):** Config file discovery, environment variables, CLI flags, and an example `dar-backup.conf`.
+*   **[Environment handling and security (`doc/environment-and-security.md`)](doc/environment-and-security.md):** How environment variables are read and how child process environments are built.
 
 ## Quick Start
 

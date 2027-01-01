@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2027-2027 Per Jensen
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import os
 from pathlib import Path
 
 import pytest
 
-from dar_backup_mcp.config import ConfigError, load_config
+import dar_backup_mcp.config as config_module
+from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
+from dar_backup_mcp.environment import CONFIG_FILE_ENV_VAR
 
 
 def test_load_config_reads_backup_directories(tmp_path: Path) -> None:
@@ -56,3 +59,122 @@ def test_load_config_path_with_percent_does_not_interpolate(tmp_path: Path) -> N
     config = load_config(config_file)
 
     assert config.backup_dir == backup_dir
+
+
+def test_load_config_uses_effective_config_file_setting(tmp_path: Path) -> None:
+    """A CLI-selected config file must be used by later no-arg load_config calls."""
+    backup_dir = tmp_path / "backups"
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {backup_dir}\n")
+
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_effective_config_file(config_file)
+        config = load_config()
+    finally:
+        config_module._effective_config_file = original
+
+    assert config.config_file == config_file
+    assert config.backup_dir == backup_dir
+
+
+def test_load_config_explicit_arg_beats_setting_and_env(tmp_path: Path) -> None:
+    """An explicit config argument must win over the process setting and env."""
+    explicit = tmp_path / "explicit.conf"
+    setting = tmp_path / "setting.conf"
+    env_file = tmp_path / "env.conf"
+    for config_file in (explicit, setting, env_file):
+        config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+
+    had_env = CONFIG_FILE_ENV_VAR in os.environ
+    old_env = os.environ.get(CONFIG_FILE_ENV_VAR)
+    os.environ[CONFIG_FILE_ENV_VAR] = str(env_file)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_effective_config_file(setting)
+        config = load_config(explicit)
+    finally:
+        config_module._effective_config_file = original
+        if had_env and old_env is not None:
+            os.environ[CONFIG_FILE_ENV_VAR] = old_env
+        else:
+            os.environ.pop(CONFIG_FILE_ENV_VAR, None)
+
+    assert config.config_file == explicit
+
+
+def test_load_config_setting_beats_env_var(tmp_path: Path) -> None:
+    """The process-wide CLI setting must beat the environment variable."""
+    setting = tmp_path / "setting.conf"
+    env_file = tmp_path / "env.conf"
+    for config_file in (setting, env_file):
+        config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+
+    had_env = CONFIG_FILE_ENV_VAR in os.environ
+    old_env = os.environ.get(CONFIG_FILE_ENV_VAR)
+    os.environ[CONFIG_FILE_ENV_VAR] = str(env_file)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_effective_config_file(setting)
+        config = load_config()
+    finally:
+        config_module._effective_config_file = original
+        if had_env and old_env is not None:
+            os.environ[CONFIG_FILE_ENV_VAR] = old_env
+        else:
+            os.environ.pop(CONFIG_FILE_ENV_VAR, None)
+
+    assert config.config_file == setting
+
+
+def test_load_config_env_var_beats_default(tmp_path: Path) -> None:
+    """The DAR_BACKUP_MCP_CONFIG_FILE variable must beat the default path."""
+    env_file = tmp_path / "env.conf"
+    env_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+
+    had_env = CONFIG_FILE_ENV_VAR in os.environ
+    old_env = os.environ.get(CONFIG_FILE_ENV_VAR)
+    os.environ[CONFIG_FILE_ENV_VAR] = str(env_file)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        config = load_config()
+    finally:
+        config_module._effective_config_file = original
+        if had_env and old_env is not None:
+            os.environ[CONFIG_FILE_ENV_VAR] = old_env
+        else:
+            os.environ.pop(CONFIG_FILE_ENV_VAR, None)
+
+    assert config.config_file == env_file
+
+
+def test_set_effective_config_file_does_not_mutate_os_environ(tmp_path: Path) -> None:
+    """Recording a CLI config path must not write to the process environment."""
+    had_env = CONFIG_FILE_ENV_VAR in os.environ
+    old_env = os.environ.get(CONFIG_FILE_ENV_VAR)
+    os.environ.pop(CONFIG_FILE_ENV_VAR, None)
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_effective_config_file(tmp_path / "dar-backup.conf")
+        assert CONFIG_FILE_ENV_VAR not in os.environ
+    finally:
+        if had_env and old_env is not None:
+            os.environ[CONFIG_FILE_ENV_VAR] = old_env
+        config_module._effective_config_file = original
+
+
+def test_set_effective_config_file_rejects_second_call(tmp_path: Path) -> None:
+    """Setting the process-wide config file twice must fail fast."""
+    original = config_module._effective_config_file
+    config_module._effective_config_file = None
+    try:
+        set_effective_config_file(tmp_path / "one.conf")
+        with pytest.raises(RuntimeError, match="already set"):
+            set_effective_config_file(tmp_path / "two.conf")
+    finally:
+        config_module._effective_config_file = original

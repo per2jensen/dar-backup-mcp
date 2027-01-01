@@ -27,6 +27,10 @@ or see the included `LICENSE` file.
 - Server-level `instructions` for agent discovery.
 - `dar://backup-definitions` read-only resource listing configured backup
   definitions from `BACKUP.D_DIR`.
+- Centralised environment-variable handling through
+  `dar_backup_mcp.environment.AppEnvironment`.
+- `build_child_environment` child-process environment builder with a strict
+  allowlist for the upcoming `dar-backup` execution tool.
 
 ### Security
 
@@ -50,6 +54,11 @@ or see the included `LICENSE` file.
 - Reuse the module-level ASGI app in `main()` instead of instantiating it
   twice.
 - Annotate `ping` as read-only.
+- Route all production environment-variable reads through `AppEnvironment`.
+- Hold the `--config-file` CLI value in process state instead of writing it
+  back into `os.environ`.
+- Block dynamic loader, Python startup, and shell startup variables from child
+  process environments.
 
 ### Changed
 
@@ -72,3 +81,5 @@ or see the included `LICENSE` file.
 
 - Add `doc/config.md` describing config discovery, settings, and an example
   `dar-backup.conf`.
+- Add `doc/environment-and-security.md` describing the environment trust model
+  and child-process allowlist.

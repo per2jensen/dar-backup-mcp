@@ -26,8 +26,10 @@ The config file is resolved in this order:
 2. The `DAR_BACKUP_MCP_CONFIG_FILE` environment variable.
 3. `~/.config/dar-backup/dar-backup.conf`.
 
-When `--config-file` is supplied, the value is exported as
-`DAR_BACKUP_MCP_CONFIG_FILE` for the lifetime of the server process.
+When `--config-file` is supplied, the value is recorded in process state for
+the lifetime of the server process. It takes precedence over
+`DAR_BACKUP_MCP_CONFIG_FILE` and is not written back into the process
+environment.
 
 ## Settings read from dar-backup.conf
 
@@ -51,6 +53,9 @@ server.
 | `DAR_BACKUP_MCP_MAX_DIR_ENTRIES` | `100000` | Maximum filesystem entries scanned by one `list_archives` or backup-definition listing call. |
 | `DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS` | `0` | Set to `1`, `true`, or `yes` to register the `stream_test` tool. |
 | `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra `host[:port]` entries allowed by DNS rebinding protection. |
+
+See [Environment handling and security](environment-and-security.md) for the
+trust model and the child-process environment allowlist.
 
 ## CLI flags
 

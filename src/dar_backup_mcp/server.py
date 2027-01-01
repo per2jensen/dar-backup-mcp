@@ -3,7 +3,6 @@
 
 import argparse
 import asyncio
-import os
 from typing import Annotated, Any
 
 from hypercorn.asyncio import serve
@@ -20,11 +19,16 @@ from dar_backup_mcp.archives import (
     discover_archives,
     validate_archive_filters,
 )
-from dar_backup_mcp.config import CONFIG_FILE_ENV_VAR, ConfigError, load_config
+from dar_backup_mcp.config import ConfigError, load_config, set_effective_config_file
 from dar_backup_mcp.definitions import (
     BackupDefinitionsListing,
     build_backup_definitions_listing,
     list_backup_definition_names,
+)
+from dar_backup_mcp.environment import (
+    CONFIG_FILE_ENV_VAR,
+    MAX_DIR_ENTRIES_ENV_VAR,
+    AppEnvironment,
 )
 from dar_backup_mcp.validation import (
     DEFAULT_LIST_LIMIT,
@@ -35,8 +39,6 @@ from dar_backup_mcp.validation import (
     validate_offset,
 )
 
-MAX_DIR_ENTRIES_ENV_VAR = "DAR_BACKUP_MCP_MAX_DIR_ENTRIES"
-DEBUG_TOOLS_ENV_VAR = "DAR_BACKUP_MCP_ENABLE_DEBUG_TOOLS"
 READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     idempotent_hint=True,
@@ -64,7 +66,8 @@ def ping() -> str:
 
 def _debug_tools_enabled() -> bool:
     """Return True when the optional debug tools are enabled."""
-    return os.environ.get(DEBUG_TOOLS_ENV_VAR, "0").strip().lower() in (
+    value = AppEnvironment.from_environ().enable_debug_tools
+    return value.strip().lower() in (
         "1",
         "true",
         "yes",
@@ -212,7 +215,7 @@ async def list_archives(
 
 def _resolve_max_dir_entries() -> int:
     """Resolve the per-call directory entry limit from the environment."""
-    raw = os.environ.get(MAX_DIR_ENTRIES_ENV_VAR, "")
+    raw = AppEnvironment.from_environ().max_dir_entries or ""
     if not raw.strip():
         return DEFAULT_MAX_DIR_ENTRIES
     try:
@@ -230,7 +233,7 @@ def _resolve_max_dir_entries() -> int:
 def _build_transport_security() -> TransportSecuritySettings:
     """Allow localhost by default plus any comma-separated hosts in MCP_ALLOWED_HOSTS."""
     allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-    extra_hosts = os.environ.get("MCP_ALLOWED_HOSTS", "")
+    extra_hosts = AppEnvironment.from_environ().allowed_hosts
     if extra_hosts:
         allowed_hosts.extend(h.strip() for h in extra_hosts.split(",") if h.strip())
     return TransportSecuritySettings(
@@ -253,6 +256,7 @@ app = create_app()
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     """Build the server CLI argument parser."""
+    app_env = AppEnvironment.from_environ()
     parser = argparse.ArgumentParser(
         prog="dar-backup-mcp",
         description="MCP server for inspecting dar-backup archives over Streamable HTTP.",
@@ -267,34 +271,70 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--host",
-        default=os.environ.get("DAR_BACKUP_MCP_HOST", "127.0.0.1"),
+        default=app_env.host,
         help="Host interface to bind (default: 127.0.0.1).",
     )
     parser.add_argument(
         "--port",
-        default=os.environ.get("DAR_BACKUP_MCP_PORT", "8000"),
+        default=app_env.port,
         help="Port to bind (default: 8000).",
     )
     return parser
+
+
+def _validate_port(parser: argparse.ArgumentParser, raw_port: str) -> int:
+    """Validate the resolved server port and return it as an integer.
+
+    Args:
+        parser: CLI parser used to report a clean usage error.
+        raw_port: Port value from the environment or CLI.
+
+    Returns:
+        The validated port in the range 1 through 65535.
+
+    Raises:
+        SystemExit: If raw_port is not an integer in the valid range.
+    """
+    try:
+        port = int(raw_port)
+    except ValueError:
+        parser.error("--port must be an integer between 1 and 65535")
+    if not 1 <= port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    return port
+
+
+def _apply_startup_config(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+) -> None:
+    """Apply the CLI config-file selection and validate it loads.
+
+    The CLI path is recorded through :func:`set_effective_config_file` rather
+    than written into ``os.environ``, so later tool-handler reads of the
+    configuration resolve to the same file.
+
+    Args:
+        parser: CLI parser used to report a clean usage error.
+        args: Parsed server CLI arguments.
+
+    Raises:
+        SystemExit: If the selected config file cannot be loaded.
+    """
+    if args.config_file:
+        set_effective_config_file(args.config_file)
+    try:
+        load_config(args.config_file)
+    except ConfigError as exc:
+        parser.error(str(exc))
 
 
 def main() -> None:
     """Start the MCP server over HTTP/2 (h2c) via Hypercorn."""
     parser = _build_arg_parser()
     args = parser.parse_args()
-    try:
-        port = int(args.port)
-    except ValueError:
-        parser.error("--port must be an integer between 1 and 65535")
-    if not 1 <= port <= 65535:
-        parser.error("--port must be between 1 and 65535")
-    if args.config_file:
-        os.environ[CONFIG_FILE_ENV_VAR] = os.path.expanduser(args.config_file)
-
-    try:
-        load_config(args.config_file)
-    except ConfigError as exc:
-        parser.error(str(exc))
+    port = _validate_port(parser, args.port)
+    _apply_startup_config(parser, args)
 
     config = Config()
     config.bind = [f"{args.host}:{port}"]
