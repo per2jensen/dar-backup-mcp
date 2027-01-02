@@ -17,9 +17,18 @@ A Model Context Protocol (MCP) server for inspecting, verifying, and managing [`
 
 ## Status
 
-Early release (v0.1.0): read-only archive and definition inspection tools are implemented and tested; archive verification and management tools are planned.
+Early release (v0.1.0):
 
-I do have a private demo set up with mcp server running behind an haproxy on a remote vps  and have seen streamable HTTP over HTTP/2  :-)
+- read-only archive and definition inspection tools are implemented and tested; archive verification and management tools are planned.
+
+Early release  (v0.1.1):
+
+- expose sqlite metrics for LLMs to find trends, subtle errors and more
+- scripts/live-mcp-smoke.sh script exercising a running MCP server
+
+### Other "stuff"
+
+I have a private demo set up with the MCP server running behind an haproxy on a remote vps  and have seen streamable HTTP over HTTP/2  :-)
 
 ## Architecture & Documentation
 
