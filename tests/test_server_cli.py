@@ -401,6 +401,25 @@ def test_log_startup_includes_settings_block_with_verbose(
     assert f"Config file:    {config.config_file}" in caplog.text
 
 
+def test_log_startup_includes_metrics_setting_with_verbose(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verbose startup logging must show whether metrics are configured."""
+    metrics_db_path = tmp_path / "dar-backup-metrics.db"
+    config = DarBackupConfig(
+        config_file=tmp_path / "dar-backup.conf",
+        backup_dir=tmp_path / "backups",
+        backup_d_dir=tmp_path / "backup.d",
+        metrics_db_path=metrics_db_path,
+    )
+
+    with caplog.at_level(logging.INFO):
+        _log_startup(config, "127.0.0.1", 8000, verbose=True)
+
+    assert f"METRICS_DB_PATH: {metrics_db_path}" in caplog.text
+
+
 def test_configure_logging_verbose_attaches_handler_and_stops_propagation() -> None:
     """--verbose must attach a DEBUG handler and stop root propagation."""
     _configure_logging(True)

@@ -42,6 +42,7 @@ class DarBackupConfig:
     config_file: Path
     backup_dir: Path
     backup_d_dir: Path | None
+    metrics_db_path: Path | None = None
 
 
 def _resolve_config_path(config_file: str | os.PathLike[str] | None) -> Path:
@@ -162,6 +163,11 @@ def load_config(config_file: str | os.PathLike[str] | None = None) -> DarBackupC
     try:
         backup_dir_raw = parser.get("DIRECTORIES", "BACKUP_DIR")
         backup_d_dir_raw = parser.get("DIRECTORIES", "BACKUP.D_DIR", fallback=None)
+        metrics_db_raw = (
+            parser.get("MISC", "METRICS_DB_PATH", fallback=None)
+            if parser.has_section("MISC")
+            else None
+        )
     except configparser.Error as exc:
         logger.error(
             "dar-backup config %s is missing the required DIRECTORIES section: %s",
@@ -177,8 +183,15 @@ def load_config(config_file: str | os.PathLike[str] | None = None) -> DarBackupC
         raise ConfigError("dar-backup configuration has an empty BACKUP_DIR")
 
     backup_d_dir = _expand_path(backup_d_dir_raw) if backup_d_dir_raw else None
+    expanded_metrics_db = (
+        _expand_path(metrics_db_raw)
+        if metrics_db_raw and metrics_db_raw.strip()
+        else None
+    )
+    metrics_db_path = Path(expanded_metrics_db) if expanded_metrics_db else None
     return DarBackupConfig(
         config_file=path,
         backup_dir=Path(backup_dir),
         backup_d_dir=Path(backup_d_dir) if backup_d_dir else None,
+        metrics_db_path=metrics_db_path,
     )

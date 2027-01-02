@@ -9,7 +9,7 @@
 #
 # or see the included `LICENSE` file.
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __author__ = "Per Jensen"
 

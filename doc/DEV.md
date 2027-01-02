@@ -192,6 +192,29 @@ first argument, or set `DAR_BACKUP_MCP_URL`, to target another server. Each
 incoming request is logged on the server side with the client address,
 client name (when the client sends `initialize`), MCP method, and tool name.
 
+For the full adaptive live-server check, including MCP tool contracts,
+metrics status, conditional run-detail checks, pagination, validation, and
+path-disclosure checks, run:
+
+```bash
+./scripts/live-mcp-smoke.sh http://127.0.0.1:8000/mcp
+```
+
+The script first runs `tools-smoke.sh`, then initializes an MCP session and
+validates `tools/list`. If the optional metrics database is
+`NOT_CONFIGURED` or `NOT_CREATED`, the data-dependent checks are reported as
+`SKIP`; `UNAVAILABLE` or `INCOMPATIBLE` fail the run. When metrics are
+available, the script chooses a recorded run (preferring a failed run),
+follows its `run_id` into the detail and restore-sample tools, and exercises
+verification detail and cleanup filters when those tables exist. It exercises
+date, archive-name, hostname, archive-type, failed-phase, deletion-state, and
+cleanup `run_id` filters where usable rows are available, then validates the
+failure-reason lookup, summary, and day-bucketed timeline. Older databases are
+checked for the expected `INCOMPATIBLE` phase 2 and reporting states while
+keeping `metrics_status` available. Every response is checked for forbidden
+filesystem path fields and absolute path values. The script prints stable
+`PASS`, `SKIP`, and `FAIL` lines and exits nonzero on failure.
+
 Three stable, searchable log tokens are emitted for every request:
 
 - `MCP_REQUEST` - one line per inbound request with client, user, method,

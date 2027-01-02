@@ -54,9 +54,43 @@ or see the included `LICENSE` file.
   archive with a literal substring filter and a truncated, bounded response.
 - `DAR_BACKUP_MCP_MAX_ARCHIVE_LISTING_CHARS` environment variable
   (default 32768) capping the characters served by `list_archive_contents`.
+- Optional `[MISC] METRICS_DB_PATH` parsing from `dar-backup.conf` for
+  read-only access to the dar-backup SQLite metrics database.
+- Read-only MCP tools `metrics_status`, `list_backup_runs`, `get_backup_run`,
+  and `list_restore_test_samples` with bounded pagination, optional-metrics
+  states, and path-free responses.
+- Adaptive `scripts/live-mcp-smoke.sh` live-server test script that validates
+  MCP tool contracts, follows returned metrics run IDs into detail and
+  restore-sample checks, exercises validation boundaries, and detects
+  filesystem path exposure.
+- Read-only MCP tools `list_verification_runs`, `get_verification_run`, and
+  `list_cleanup_runs` with bounded pagination, status/mode/dry-run filters,
+  older-schema handling, and path-free responses.
+- Documented why successful cleanup metrics can report identical before/after
+  free-space snapshots on Btrfs and how to verify the cleanup independently.
+- Read-only `list_restore_test_fail_reasons` lookup, expanded UTC
+  date/archive/host/archive-type/phase/deletion/`run_id` filters, bounded
+  cross-table `get_metrics_summary`, and paginated `get_metrics_timeline`
+  day/week/month reporting.
+- `get_backup_run` accepts an optional `row_id` from `list_backup_runs` and
+  reports `ambiguous`/`matching_rows` when multiple definitions share one
+  `run_id`, instead of silently selecting the newest row.
 
 ### Security
 
+- Link restore-test samples to backup runs by `run_id`, `backup_definition`,
+  and `archive_name` before applying archive-type filters, preventing
+  cross-definition sample leakage in list, summary, and timeline results.
+- Convert expected MCP client-input validation failures into `ToolError`
+  responses so access logs record them at `INFO` without ERROR tracebacks,
+  while genuine server failures still retain diagnostics.
+- Remove the free-form persisted `error_summary` from `get_backup_run`
+  responses so stored absolute paths cannot leak through run details.
+- Exclude verification `archive_path` and cleanup/verification
+  `error_summary` fields from all phase 2 metrics responses.
+- Open the optional metrics SQLite database with read-only URI mode and
+  parameterized queries, and omit filesystem path fields from metrics
+  responses.
 - Cap the request body buffered for request logging at 1 MiB and reject larger
   bodies with HTTP 413.
 - Require explicit opt-in before falling back to the default

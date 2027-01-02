@@ -253,3 +253,46 @@ def test_set_effective_config_file_rejects_second_call(tmp_path: Path) -> None:
             set_effective_config_file(tmp_path / "two.conf")
     finally:
         config_module._effective_config_file = original
+
+
+def test_load_config_reads_and_expands_metrics_db_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A configured metrics database path must expand environment variables."""
+    metrics_dir = tmp_path / "metrics home"
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(
+        f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n"
+        "[MISC]\n"
+        "METRICS_DB_PATH = $DAR_BACKUP_TEST_METRICS_DIR/metrics.db\n"
+    )
+    monkeypatch.setenv("DAR_BACKUP_TEST_METRICS_DIR", str(metrics_dir))
+
+    config = load_config(config_file)
+
+    assert config.metrics_db_path == metrics_dir / "metrics.db"
+
+
+def test_load_config_defaults_metrics_db_path_to_none(tmp_path: Path) -> None:
+    """A config without metrics settings must leave metrics disabled."""
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n")
+
+    config = load_config(config_file)
+
+    assert config.metrics_db_path is None
+
+
+def test_load_config_empty_metrics_db_path_disables_metrics(
+    tmp_path: Path,
+) -> None:
+    """An empty optional metrics setting must behave as disabled."""
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text(
+        f"[DIRECTORIES]\nBACKUP_DIR = {tmp_path}\n[MISC]\nMETRICS_DB_PATH =\n"
+    )
+
+    config = load_config(config_file)
+
+    assert config.metrics_db_path is None

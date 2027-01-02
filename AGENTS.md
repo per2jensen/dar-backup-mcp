@@ -21,6 +21,7 @@ https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
 
 - **No coding before a plan is agreed** — think through the problem and agree a plan before writing any code
 - The plan can be brief ("fix that test case") or extended architecture discussion — size doesn't matter, only agreement
+- Every plan written to `.agents/plans/` must pass the structural and self-consistency gate in `.agents/skills/dar-backup-mcp-changes/SKILL.md` (Step 3) before asking for approval.
 - If a task arrives without a clear plan, stop and discuss rather than diving into implementation
 - Write the plan to disk before implementation
 - You MUST receive approval to start implementing an agreed upon plan
@@ -33,7 +34,6 @@ https://github.com/per2jensen/dar-backup-mcp/blob/main/LICENSE
   - `tests/` — unit tests and end-to-end MCP tool/session tests
   - `deploy/` — reference HAProxy config, systemd unit files, and `.env.example`
   - `.agents/plans/` — approved implementation plans (`YYYY-MM-DD-<short-slug>.md`)
-  - `.agents/skills/dar-backup-mcp-changes/SKILL.md` — mandatory task workflow
 - **Configuration**: Runtime settings (DB path, backup definition dir, bind host/port, auth token) must be configurable via CLI flags and/or environment variables (`DAR_BACKUP_MCP_*`) with safe defaults—never hardcoded.
 - **Dev commands**:
   - Run tests: `pytest`
@@ -91,7 +91,6 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 
 ### Tool Contracts, Discovery & Docstrings
 - Treat `@mcp.tool()` function names, parameter names, types, and descriptions as public API contracts for MCP Hosts and LLMs.
-- Every `@mcp.tool()` function must declare explicit `ToolAnnotations` (`readOnlyHint=True` for metric queries; `destructiveHint=True` for backup-definition CRUD or remote `dar-backup` execution).
 - Every `@mcp.tool()` function must declare explicit `ToolAnnotations` using snake_case Python fields (`ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)` for read-only queries; `ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False)` for backup-definition CRUD or remote `dar-backup` execution).
 - Parameter descriptions must use `Annotated[..., Field(description=...)]` whenever constraints, formats (e.g., ISO-8601 dates), or valid ranges are non-obvious.
 
@@ -177,6 +176,7 @@ Always give a user the option to use -h or --help to learn what a script's purpo
 - Levels: `DEBUG` internals, `INFO` progress, `WARNING` recoverable, `ERROR`/`CRITICAL` failures
 - Log messages must include enough context to diagnose without a debugger
 - Where appropriate, configure handlers for systemd journal (`journald`) or stderr
+- Truncate logged tool arguments and summaries to a strict character cap, and never log full archive listings, or unbounded error strings at `INFO` level.
 
 ## Bash Code Style
 

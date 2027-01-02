@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import InputRequiredResult
 
 from dar_backup_mcp.archives import MAX_BACKUP_DEFINITION_LENGTH
@@ -124,14 +125,14 @@ async def test_list_backup_definitions_tool_rejects_invalid_limit(
     limit: int,
 ) -> None:
     """The tool must reject out-of-range limits before loading configuration."""
-    with pytest.raises(ValueError, match="limit"):
+    with pytest.raises(ToolError, match="limit"):
         await list_backup_definitions(limit=limit)
 
 
 @pytest.mark.anyio
 async def test_list_backup_definitions_tool_rejects_negative_offset() -> None:
     """The tool must reject a negative offset before loading configuration."""
-    with pytest.raises(ValueError, match="offset"):
+    with pytest.raises(ToolError, match="offset"):
         await list_backup_definitions(offset=-1)
 
 
@@ -141,7 +142,7 @@ async def test_list_backup_definitions_tool_rejects_non_integer_limit(
     limit: object,
 ) -> None:
     """The tool must reject non-integer limits before loading configuration."""
-    with pytest.raises(TypeError, match="limit"):
+    with pytest.raises(ToolError, match="limit"):
         await list_backup_definitions(limit=limit)  # type: ignore[arg-type]
 
 
@@ -298,7 +299,7 @@ def test_validate_backup_definition_name_rejects_non_string() -> None:
 @pytest.mark.anyio
 async def test_read_backup_definition_tool_rejects_invalid_name(name: str) -> None:
     """The tool must reject invalid names before loading configuration."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolError):
         await read_backup_definition(backup_definition=name)
 
 

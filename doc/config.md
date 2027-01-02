@@ -39,11 +39,17 @@ environment.
 | :--- | :--- | :--- | :--- |
 | `[DIRECTORIES]` | `BACKUP_DIR` | Yes | Directory scanned by `list_archives` for `.dar` archive slices. |
 | `[DIRECTORIES]` | `BACKUP.D_DIR` | No for `dar-backup-mcp` | Directory scanned by `list_backup_definitions` and `dar://backup-definitions`. `dar-backup` itself requires it. |
+| `[MISC]` | `METRICS_DB_PATH` | No | Optional SQLite metrics database read by `metrics_status`, the backup/verification/cleanup/restore-test query tools, `list_restore_test_fail_reasons`, `get_metrics_summary`, and `get_metrics_timeline`. Omit it to disable metrics access. |
 
-Both paths support tilde expansion (`~`) and environment variables such as
-`$HOME`. Any other sections in the file are ignored by `dar-backup-mcp`, which
-allows one `dar-backup.conf` to be shared between `dar-backup` and the MCP
-server.
+All configured paths support tilde expansion (`~`) and environment variables
+such as `$HOME`. Any other sections in the file are ignored by
+`dar-backup-mcp`, which allows one `dar-backup.conf` to be shared between
+`dar-backup` and the MCP server.
+
+The metrics database is optional. If `METRICS_DB_PATH` is unset, or if the
+configured file does not exist yet, the metrics tools return a structured
+disabled or not-created state rather than creating or modifying the database.
+The metrics database is always opened read-only.
 
 ## Environment variables
 
@@ -93,6 +99,10 @@ The following is a minimal `dar-backup.conf` containing the settings
 [DIRECTORIES]
 BACKUP_DIR = /srv/dar-backup/backups
 BACKUP.D_DIR = /srv/dar-backup/backup.d
+
+[MISC]
+# Optional: uncomment when dar-backup metrics are enabled.
+# METRICS_DB_PATH = /srv/dar-backup/dar-backup-metrics.db
 ```
 
 With that file in place, the server can be started with:

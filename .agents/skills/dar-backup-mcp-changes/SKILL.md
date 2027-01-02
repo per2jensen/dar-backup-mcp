@@ -18,17 +18,19 @@ description: Use for every task in any checkout or worktree of the dar-backup-mc
 
 1. **Receive Request**: Get a request from the user owning the local repo.
 2. **Clarify Requirements**: Discuss the request to understand scope and phase (read-only SQLite metrics, backup-definition CRUD, remote `dar-backup` execution, or VPS/HAProxy deployment config).
-3. **Propose Plan**: Draft a concise implementation plan before touching code. Explicitly call out:
-   - Any new or modified `@mcp.tool()` schemas, parameters, `ToolAnnotations`, and output `limit` caps.
-   - Security boundaries: SQLite access mode (`?mode=ro` vs. write), filesystem allowlists, auth/secret handling, and subprocess arguments.
-   - Plan gate: Require the plan to specify pagination/filtering (offset/cursor, limit, glob/path filter) and max byte/entry caps for any tool that reads logs or lists archive contents.
-   - Negative test: Require a test verifying that oversized log or archive listings are safely capped and return truncated: true rather than dumping unbounded output.
+3. **Propose Plan**: Draft a concise implementation plan before touching code. Every plan saved to `.agents/plans/` must include:
+   - **Exact File & Symbol Map**: List every file to create or modify (`src/dar_backup_mcp/...`, `tests/...`, `scripts/...`, `doc/...`) and name every new Pydantic model, domain exception, environment variable, and public function.
+   - **Tool Contracts & Typed Schemas**: Specify any new or modified `@mcp.tool()` parameters, validation bounds, `ToolAnnotations` (`read_only_hint`, `idempotent_hint`, `open_world_hint`), and a field-by-field table (`name | Python type | nullable/default | truncation rule`) for every new Pydantic return model. Omit unreachable flags (do not include `truncated` if oversized inputs are rejected instead of sliced).
+   - **Error & Empty-State Matrix**: Define exact behavior for every failure or missing-resource case (domain exception mapped to `isError=True` vs. structured empty state), confirming zero internal paths leak to MCP clients.
+   - **Security, Async & Logging Boundaries**: Confirm `asyncio.to_thread` for blocking I/O, SQLite mode (`?mode=ro` vs. write), filesystem allowlists/symlink checks, pagination/byte caps, and exact `stderr` log fields with truncation limits.
+   - **Pre-Save Consistency Audit**: Before saving the plan, verify that all numbers, defaults, fallback orders, and scope statements match across every section (no leftover draft notes or contradicted limits).
 4. **Get Approval & Save Plan**: Obtain explicit user approval before making changes. Write non-trivial plans to `.agents/plans/YYYY-MM-DD-<plan description, max 20 chars>.md` prior to implementation.
 5. **Implement & Test**: Follow all standards in `AGENTS.md` and write both positive and negative tests proving:
    - Valid tool execution and end-to-end MCP session invocation.
    - Rejection (`ValueError`) of bad inputs, out-of-range `limit` values, SQL injection attempts, and out-of-bounds paths.
    - Verification that no secrets or `stdout` writes leak during execution.
    - Clean passes for `uv run pytest -v`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy .`, and `pre-commit run --all-files`.
+   - `scripts/live-mcp-smoke.sh` must be updated for every added, modified, or removed MCP tool (including `EXPECTED_TOOLS`, schema checks, path-leak assertions, and negative validation cases). It must be runnable against a local checkout and produce a clean pass.
 6. **Update Documentation**: Update `README.md`, deployment examples, and tool descriptions/docstrings so behavior and CLI/env options are unambiguous. Ensure the SPDX license block is present at the top of all new files.
 7. **Sanitize envvars**: Ensure all environment variables are validated before use. See section later in this document.
 8. **Update Changelog**: Add entries to `<repo>/Changelog.md`.

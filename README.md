@@ -44,6 +44,9 @@ uv run dar-backup-mcp --config-file /path/to/dar-backup.conf
 # Or opt in to ~/.config/dar-backup/dar-backup.conf:
 uv run dar-backup-mcp --allow-default-config
 
+# With the server running, exercise the live MCP contracts and metrics tools:
+./scripts/live-mcp-smoke.sh http://127.0.0.1:8000/mcp
+
 ```
 
 ## MCP server logging
@@ -94,8 +97,11 @@ MCP endpoint: http://127.0.0.1:8000/mcp
 ## Tools
 
 The server exposes `ping`, `list_backup_definitions`, `list_archives`,
-`read_backup_definition`, `list_archive_contents`, and the optional debug tool
-`stream_test`. It also exposes a read-only
+`read_backup_definition`, `list_archive_contents`, `metrics_status`,
+`list_backup_runs`, `get_backup_run`, `list_restore_test_samples`,
+`list_verification_runs`, `get_verification_run`, `list_cleanup_runs`,
+`list_restore_test_fail_reasons`, `get_metrics_summary`,
+`get_metrics_timeline`, and the optional debug tool `stream_test`. It also exposes a read-only
 `dar://backup-definitions` resource with the same configured backup
 definitions from `BACKUP.D_DIR`.
 
@@ -117,6 +123,37 @@ bounded response capped by
 configuration file and returns archive metadata grouped by base archive name.
 It supports filtering by `backup_definition` and `backup_type`, plus offset
 and limit pagination.
+
+The metrics tools read the optional SQLite database configured by
+`[MISC] METRICS_DB_PATH`. `metrics_status` reports whether metrics are
+configured and available, while `list_backup_runs` and `get_backup_run`
+inspect recorded backup history. One `run_id` may cover multiple backup
+definitions, so `get_backup_run` accepts the optional `row_id` returned by
+`list_backup_runs`; omitting it for a shared `run_id` returns
+`found=false`, `ambiguous=true`, and the matching row count instead of
+silently selecting one row. `list_restore_test_samples` returns
+paginated restore-test outcomes for a run. `list_verification_runs` and
+`get_verification_run` inspect archive-verification audit rows, while
+`list_cleanup_runs` inspects row-level cleanup history.
+`list_restore_test_fail_reasons` exposes the stable failure-code lookup.
+The list tools support applicable archive-name, hostname, archive-type,
+failed-phase, deletion-state, date-range, and cleanup `run_id` filters.
+`get_metrics_summary` returns bounded cross-table totals, rates, averages, and
+a paginated by-definition breakdown. `get_metrics_timeline` returns paginated
+day, week, or month aggregates for backup, verification, restore-test, and
+cleanup activity. Date filters use inclusive UTC `YYYY-MM-DD` dates. The
+database is opened read-only, and tool responses omit filesystem path fields,
+including archive paths, restore-test file paths, and the free-form persisted
+error summary.
+
+On Btrfs, a successful cleanup can report identical
+`backup_dir_free_bytes_before` and `backup_dir_free_bytes_after` values. Those
+fields are immediate `disk_usage` snapshots, and Btrfs may expose reclaimed
+space only after transaction commit, asynchronous discard, or space-cache
+processing completes. Confirm the cleanup using `status`, `slices_deleted`,
+`par2_files_deleted`, and `bytes_deleted`, then recheck `df -B1` after a short
+delay. Concurrent write activity on a shared filesystem can also mask the
+freed-space difference.
 
 The server also sends a short `instructions` string during the MCP initialize
 handshake so agents know what `dar-backup` is and how archive names are formed.

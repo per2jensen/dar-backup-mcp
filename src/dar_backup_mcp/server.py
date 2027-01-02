@@ -7,12 +7,15 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any
 
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import Field
@@ -51,6 +54,59 @@ from dar_backup_mcp.environment import (
     MAX_DEFINITION_CONTENT_BYTES_ENV_VAR,
     MAX_DIR_ENTRIES_ENV_VAR,
     AppEnvironment,
+)
+from dar_backup_mcp.metrics import (
+    MAX_HOSTNAME_LENGTH,
+    MAX_RUN_ID_LENGTH,
+    BackupFailedPhase,
+    BackupRunResult,
+    BackupRunsListing,
+    BackupRunStatus,
+    CleanupMode,
+    CleanupRunsListing,
+    CleanupRunStatus,
+    MetricsStatus,
+    MetricsSummaryResult,
+    MetricsTimeBucket,
+    MetricsTimeline,
+    RestoreTestFailReasonsListing,
+    RestoreTestResult,
+    RestoreTestSamplesListing,
+    VerificationRunResult,
+    VerificationRunsListing,
+    VerificationRunStatus,
+    validate_archive_deleted_filter,
+    validate_archive_name_filter,
+    validate_backup_failed_phase,
+    validate_backup_run_status,
+    validate_cleanup_dry_run,
+    validate_cleanup_mode,
+    validate_cleanup_run_status,
+    validate_date_range,
+    validate_hostname_filter,
+    validate_metrics_time_bucket,
+    validate_restore_test_result,
+    validate_row_id,
+    validate_run_id,
+    validate_verification_run_status,
+)
+from dar_backup_mcp.metrics import get_backup_run as read_backup_run_metrics
+from dar_backup_mcp.metrics import get_metrics_status as read_metrics_status
+from dar_backup_mcp.metrics import get_metrics_summary as query_metrics_summary
+from dar_backup_mcp.metrics import get_metrics_timeline as query_metrics_timeline
+from dar_backup_mcp.metrics import (
+    get_verification_run as read_verification_run_metrics,
+)
+from dar_backup_mcp.metrics import list_backup_runs as query_backup_runs
+from dar_backup_mcp.metrics import list_cleanup_runs as query_cleanup_runs
+from dar_backup_mcp.metrics import (
+    list_restore_test_fail_reasons as query_restore_test_fail_reasons,
+)
+from dar_backup_mcp.metrics import (
+    list_restore_test_samples as query_restore_test_samples,
+)
+from dar_backup_mcp.metrics import (
+    list_verification_runs as query_verification_runs,
 )
 from dar_backup_mcp.validation import (
     DEFAULT_LIST_LIMIT,
@@ -108,6 +164,22 @@ def _truncate_log_field(value: object) -> str:
     return text
 
 
+@contextmanager
+def _expected_tool_errors() -> Iterator[None]:
+    """Convert expected client-input validation errors into MCP ToolError.
+
+    Yields:
+        None while executing a client-input validation block.
+
+    Raises:
+        ToolError: If validation raises TypeError or ValueError.
+    """
+    try:
+        yield
+    except (TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+
+
 READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     idempotent_hint=True,
@@ -126,7 +198,15 @@ mcp = MCPServer(
         "list_archives with backup_definition and backup_type filters, "
         "read_backup_definition to fetch a definition's contents, and "
         "list_archive_contents with an optional literal filter to inspect "
-        "one archive's entries. Use ping to verify the server is reachable."
+        "one archive's entries. When dar-backup metrics are enabled, use "
+        "metrics_status to check availability and list_backup_runs, "
+        "get_backup_run (with optional row_id when run_id is shared), and "
+        "list_restore_test_samples to inspect recorded "
+        "backup history. Use list_verification_runs, get_verification_run, "
+        "and list_cleanup_runs to inspect verification and cleanup audit "
+        "records, list_restore_test_fail_reasons to discover failure codes, "
+        "and get_metrics_summary or get_metrics_timeline for bounded "
+        "cross-table reporting. Use ping to verify the server is reachable."
     ),
 )
 
@@ -195,8 +275,9 @@ async def list_backup_definitions(
     ] = 0,
 ) -> BackupDefinitionsListing:
     """List configured backup definitions in BACKUP.D_DIR."""
-    limit = validate_limit(limit)
-    offset = validate_offset(offset)
+    with _expected_tool_errors():
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
     names = await _read_backup_definitions()
     result = build_backup_definitions_listing(
         names,
@@ -241,7 +322,8 @@ async def read_backup_definition(
     ],
 ) -> BackupDefinitionContents:
     """Read the contents of one backup definition from BACKUP.D_DIR."""
-    backup_definition = validate_backup_definition_name(backup_definition)
+    with _expected_tool_errors():
+        backup_definition = validate_backup_definition_name(backup_definition)
     max_content_bytes = _resolve_max_definition_content_bytes()
     result = await asyncio.to_thread(
         _read_backup_definition_sync,
@@ -255,6 +337,932 @@ async def read_backup_definition(
         _request_id_for_log(),
         _truncate_log_field(result.name),
         result.size_bytes,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _metrics_status_sync() -> MetricsStatus:
+    """Load configuration and inspect the optional metrics database."""
+    config = load_config()
+    return read_metrics_status(config.metrics_db_path)
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def metrics_status() -> MetricsStatus:
+    """Report whether optional dar-backup SQLite metrics are available."""
+    result = await asyncio.to_thread(_metrics_status_sync)
+    logger.info(
+        "%-12s request_id=%s tool=metrics_status database_status=%s "
+        "backup_runs=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.backup_runs_count,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _list_backup_runs_sync(
+    *,
+    backup_definition: str | None,
+    backup_type: BackupType | None,
+    status: BackupRunStatus | None,
+    archive_name: str | None,
+    hostname: str | None,
+    failed_phase: BackupFailedPhase | None,
+    archive_deleted: bool | None,
+    started_from: str | None,
+    started_to: str | None,
+    limit: int,
+    offset: int,
+) -> BackupRunsListing:
+    """Load configuration and query backup-run metrics from a worker thread."""
+    config = load_config()
+    return query_backup_runs(
+        config.metrics_db_path,
+        backup_definition=backup_definition,
+        backup_type=backup_type,
+        status=status,
+        archive_name=archive_name,
+        hostname=hostname,
+        failed_phase=failed_phase,
+        archive_deleted=archive_deleted,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_backup_runs(
+    backup_definition: Annotated[
+        str | None,
+        Field(
+            description="Only return runs for this backup definition.",
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ] = None,
+    backup_type: Annotated[
+        BackupType | None,
+        Field(description="Only return FULL, DIFF, or INCR runs."),
+    ] = None,
+    status: Annotated[
+        BackupRunStatus | None,
+        Field(
+            description=(
+                "Only return runs with this status: SUCCESS, WARNING, "
+                "SKIPPED, or FAILURE."
+            )
+        ),
+    ] = None,
+    archive_name: Annotated[
+        str | None,
+        Field(
+            description="Only return runs for this exact archive base name.",
+            max_length=MAX_ARCHIVE_NAME_LENGTH,
+        ),
+    ] = None,
+    hostname: Annotated[
+        str | None,
+        Field(
+            description="Only return runs from this exact hostname.",
+            max_length=MAX_HOSTNAME_LENGTH,
+        ),
+    ] = None,
+    failed_phase: Annotated[
+        BackupFailedPhase | None,
+        Field(description="Only return runs that failed in this phase."),
+    ] = None,
+    archive_deleted: Annotated[
+        bool | None,
+        Field(description="True for deleted archives; False for active archives."),
+    ] = None,
+    started_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    started_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of backup runs to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of backup runs to skip.", ge=0),
+    ] = 0,
+) -> BackupRunsListing:
+    """List recorded dar-backup runs from the optional SQLite metrics database."""
+    with _expected_tool_errors():
+        backup_definition, backup_type = validate_archive_filters(
+            backup_definition,
+            backup_type,
+        )
+        status = validate_backup_run_status(status)
+        archive_name = validate_archive_name_filter(archive_name)
+        hostname = validate_hostname_filter(hostname)
+        failed_phase = validate_backup_failed_phase(failed_phase)
+        archive_deleted = validate_archive_deleted_filter(archive_deleted)
+        started_from, started_to = validate_date_range(started_from, started_to)
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _list_backup_runs_sync,
+        backup_definition=backup_definition,
+        backup_type=backup_type,
+        status=status,
+        archive_name=archive_name,
+        hostname=hostname,
+        failed_phase=failed_phase,
+        archive_deleted=archive_deleted,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=list_backup_runs database_status=%s "
+        "total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _get_backup_run_sync(
+    run_id: str,
+    row_id: int | None,
+) -> BackupRunResult:
+    """Load configuration and query one backup run from a worker thread."""
+    config = load_config()
+    return read_backup_run_metrics(
+        config.metrics_db_path,
+        run_id,
+        row_id=row_id,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def get_backup_run(
+    run_id: Annotated[
+        str,
+        Field(
+            description="Run identifier returned by list_backup_runs.",
+            min_length=1,
+            max_length=MAX_RUN_ID_LENGTH,
+        ),
+    ],
+    row_id: Annotated[
+        int | None,
+        Field(
+            description=(
+                "Database row id from list_backup_runs, used when run_id is "
+                "shared by multiple backup definitions."
+            ),
+            ge=1,
+        ),
+    ] = None,
+) -> BackupRunResult:
+    """Return detailed metrics for one recorded dar-backup run."""
+    with _expected_tool_errors():
+        run_id = validate_run_id(run_id)
+        row_id = validate_row_id(row_id)
+    result = await asyncio.to_thread(
+        _get_backup_run_sync,
+        run_id,
+        row_id,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=get_backup_run database_status=%s "
+        "found=%s ambiguous=%s matching_rows=%d duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.found,
+        result.ambiguous,
+        result.matching_rows,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _list_restore_test_samples_sync(
+    *,
+    run_id: str,
+    result: RestoreTestResult | None,
+    archive_type: BackupType | None,
+    archive_name: str | None,
+    tested_from: str | None,
+    tested_to: str | None,
+    limit: int,
+    offset: int,
+) -> RestoreTestSamplesListing:
+    """Load configuration and query restore-test samples from a worker thread."""
+    config = load_config()
+    return query_restore_test_samples(
+        config.metrics_db_path,
+        run_id,
+        result=result,
+        archive_type=archive_type,
+        archive_name=archive_name,
+        tested_from=tested_from,
+        tested_to=tested_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_restore_test_samples(
+    run_id: Annotated[
+        str,
+        Field(
+            description="Run identifier returned by list_backup_runs.",
+            min_length=1,
+            max_length=MAX_RUN_ID_LENGTH,
+        ),
+    ],
+    result: Annotated[
+        RestoreTestResult | None,
+        Field(description="Only return PASS, FAIL, or SKIP samples."),
+    ] = None,
+    archive_type: Annotated[
+        BackupType | None,
+        Field(description="Only return samples for FULL, DIFF, or INCR archives."),
+    ] = None,
+    archive_name: Annotated[
+        str | None,
+        Field(
+            description="Only return samples for this exact archive base name.",
+            max_length=MAX_ARCHIVE_NAME_LENGTH,
+        ),
+    ] = None,
+    tested_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    tested_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of restore-test samples to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of restore-test samples to skip.", ge=0),
+    ] = 0,
+) -> RestoreTestSamplesListing:
+    """List path-free restore-test results for one recorded backup run."""
+    with _expected_tool_errors():
+        run_id = validate_run_id(run_id)
+        result = validate_restore_test_result(result)
+        _, archive_type = validate_archive_filters(None, archive_type)
+        archive_name = validate_archive_name_filter(archive_name)
+        tested_from, tested_to = validate_date_range(
+            tested_from,
+            tested_to,
+            from_name="tested_from",
+            to_name="tested_to",
+        )
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    listing = await asyncio.to_thread(
+        _list_restore_test_samples_sync,
+        run_id=run_id,
+        result=result,
+        archive_type=archive_type,
+        archive_name=archive_name,
+        tested_from=tested_from,
+        tested_to=tested_to,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=list_restore_test_samples "
+        "database_status=%s total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        listing.database_status,
+        listing.total_count,
+        listing.returned_count,
+        listing.truncated,
+        _request_duration_ms(),
+    )
+    return listing
+
+
+def _list_verification_runs_sync(
+    *,
+    backup_definition: str | None,
+    archive_type: BackupType | None,
+    status: VerificationRunStatus | None,
+    archive_name: str | None,
+    hostname: str | None,
+    started_from: str | None,
+    started_to: str | None,
+    limit: int,
+    offset: int,
+) -> VerificationRunsListing:
+    """Load configuration and query verification metrics from a worker thread."""
+    config = load_config()
+    return query_verification_runs(
+        config.metrics_db_path,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        status=status,
+        archive_name=archive_name,
+        hostname=hostname,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_verification_runs(
+    backup_definition: Annotated[
+        str | None,
+        Field(
+            description="Only return runs for this backup definition.",
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ] = None,
+    archive_type: Annotated[
+        BackupType | None,
+        Field(description="Only return FULL, DIFF, or INCR runs."),
+    ] = None,
+    status: Annotated[
+        VerificationRunStatus | None,
+        Field(
+            description=(
+                "Only return runs with this status: SUCCESS, WARNING, or FAILURE."
+            )
+        ),
+    ] = None,
+    archive_name: Annotated[
+        str | None,
+        Field(
+            description="Only return runs for this exact archive base name.",
+            max_length=MAX_ARCHIVE_NAME_LENGTH,
+        ),
+    ] = None,
+    hostname: Annotated[
+        str | None,
+        Field(
+            description="Only return runs from this exact hostname.",
+            max_length=MAX_HOSTNAME_LENGTH,
+        ),
+    ] = None,
+    started_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    started_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of verification runs to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of verification runs to skip.", ge=0),
+    ] = 0,
+) -> VerificationRunsListing:
+    """List recorded dar-backup verification runs from SQLite metrics."""
+    with _expected_tool_errors():
+        backup_definition, archive_type = validate_archive_filters(
+            backup_definition,
+            archive_type,
+        )
+        status = validate_verification_run_status(status)
+        archive_name = validate_archive_name_filter(archive_name)
+        hostname = validate_hostname_filter(hostname)
+        started_from, started_to = validate_date_range(started_from, started_to)
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _list_verification_runs_sync,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        status=status,
+        archive_name=archive_name,
+        hostname=hostname,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=list_verification_runs "
+        "database_status=%s total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _get_verification_run_sync(run_id: str) -> VerificationRunResult:
+    """Load configuration and query one verification run from a worker thread."""
+    config = load_config()
+    return read_verification_run_metrics(config.metrics_db_path, run_id)
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def get_verification_run(
+    run_id: Annotated[
+        str,
+        Field(
+            description="Verification run identifier returned by list_verification_runs.",
+            min_length=1,
+            max_length=MAX_RUN_ID_LENGTH,
+        ),
+    ],
+) -> VerificationRunResult:
+    """Return detailed metrics for one recorded verification run."""
+    with _expected_tool_errors():
+        run_id = validate_run_id(run_id)
+    result = await asyncio.to_thread(_get_verification_run_sync, run_id)
+    logger.info(
+        "%-12s request_id=%s tool=get_verification_run "
+        "database_status=%s found=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.found,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _list_cleanup_runs_sync(
+    *,
+    backup_definition: str | None,
+    mode: CleanupMode | None,
+    status: CleanupRunStatus | None,
+    dry_run: bool | None,
+    run_id: str | None,
+    archive_name: str | None,
+    archive_type: BackupType | None,
+    hostname: str | None,
+    started_from: str | None,
+    started_to: str | None,
+    limit: int,
+    offset: int,
+) -> CleanupRunsListing:
+    """Load configuration and query cleanup metrics from a worker thread."""
+    config = load_config()
+    return query_cleanup_runs(
+        config.metrics_db_path,
+        backup_definition=backup_definition,
+        mode=mode,
+        status=status,
+        dry_run=dry_run,
+        run_id=run_id,
+        archive_name=archive_name,
+        archive_type=archive_type,
+        hostname=hostname,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_cleanup_runs(
+    backup_definition: Annotated[
+        str | None,
+        Field(
+            description="Only return cleanup rows for this backup definition.",
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ] = None,
+    mode: Annotated[
+        CleanupMode | None,
+        Field(description="Only return AGE_DIFF, AGE_INCR, or SPECIFIC runs."),
+    ] = None,
+    status: Annotated[
+        CleanupRunStatus | None,
+        Field(
+            description=(
+                "Only return runs with this status: SUCCESS, PARTIAL, "
+                "FAILURE, DRY_RUN, or SKIPPED."
+            )
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool | None,
+        Field(description="Only return dry-run or non-dry-run cleanup rows."),
+    ] = None,
+    run_id: Annotated[
+        str | None,
+        Field(
+            description="Only return rows from this cleanup invocation run_id.",
+            min_length=1,
+            max_length=MAX_RUN_ID_LENGTH,
+        ),
+    ] = None,
+    archive_name: Annotated[
+        str | None,
+        Field(
+            description="Only return rows for this exact archive base name.",
+            max_length=MAX_ARCHIVE_NAME_LENGTH,
+        ),
+    ] = None,
+    archive_type: Annotated[
+        BackupType | None,
+        Field(description="Only return FULL, DIFF, or INCR cleanup rows."),
+    ] = None,
+    hostname: Annotated[
+        str | None,
+        Field(
+            description="Only return rows from this exact hostname.",
+            max_length=MAX_HOSTNAME_LENGTH,
+        ),
+    ] = None,
+    started_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    started_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of cleanup rows to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of cleanup rows to skip.", ge=0),
+    ] = 0,
+) -> CleanupRunsListing:
+    """List recorded dar-backup cleanup audit rows from SQLite metrics."""
+    with _expected_tool_errors():
+        backup_definition, archive_type = validate_archive_filters(
+            backup_definition,
+            archive_type,
+        )
+        mode = validate_cleanup_mode(mode)
+        status = validate_cleanup_run_status(status)
+        dry_run = validate_cleanup_dry_run(dry_run)
+        run_id = validate_run_id(run_id) if run_id is not None else None
+        archive_name = validate_archive_name_filter(archive_name)
+        hostname = validate_hostname_filter(hostname)
+        started_from, started_to = validate_date_range(started_from, started_to)
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _list_cleanup_runs_sync,
+        backup_definition=backup_definition,
+        mode=mode,
+        status=status,
+        dry_run=dry_run,
+        run_id=run_id,
+        archive_name=archive_name,
+        archive_type=archive_type,
+        hostname=hostname,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=list_cleanup_runs "
+        "database_status=%s total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _list_restore_test_fail_reasons_sync(
+    *,
+    limit: int,
+    offset: int,
+) -> RestoreTestFailReasonsListing:
+    """Load configuration and query restore-test failure reasons."""
+    config = load_config()
+    return query_restore_test_fail_reasons(
+        config.metrics_db_path,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def list_restore_test_fail_reasons(
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of failure reason codes to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of failure reason codes to skip.", ge=0),
+    ] = 0,
+) -> RestoreTestFailReasonsListing:
+    """List stable restore-test failure reason codes from SQLite metrics."""
+    with _expected_tool_errors():
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _list_restore_test_fail_reasons_sync,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=list_restore_test_fail_reasons "
+        "database_status=%s total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.total_count,
+        result.returned_count,
+        result.truncated,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _get_metrics_summary_sync(
+    *,
+    backup_definition: str | None,
+    archive_type: BackupType | None,
+    started_from: str | None,
+    started_to: str | None,
+    limit: int,
+    offset: int,
+) -> MetricsSummaryResult:
+    """Load configuration and query the cross-table metrics summary."""
+    config = load_config()
+    return query_metrics_summary(
+        config.metrics_db_path,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def get_metrics_summary(
+    backup_definition: Annotated[
+        str | None,
+        Field(
+            description="Only aggregate rows for this backup definition.",
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ] = None,
+    archive_type: Annotated[
+        BackupType | None,
+        Field(description="Only aggregate FULL, DIFF, or INCR archive rows."),
+    ] = None,
+    started_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    started_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum backup definitions in the breakdown.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of definitions to skip in the breakdown.", ge=0),
+    ] = 0,
+) -> MetricsSummaryResult:
+    """Return bounded cross-table aggregate metrics for the selected range."""
+    with _expected_tool_errors():
+        backup_definition, archive_type = validate_archive_filters(
+            backup_definition,
+            archive_type,
+        )
+        started_from, started_to = validate_date_range(started_from, started_to)
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _get_metrics_summary_sync,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        started_from=started_from,
+        started_to=started_to,
+        limit=limit,
+        offset=offset,
+    )
+    summary = result.summary
+    logger.info(
+        "%-12s request_id=%s tool=get_metrics_summary database_status=%s "
+        "backup_runs=%s verification_runs=%s restore_samples=%s "
+        "cleanup_runs=%s definitions_returned=%s definitions_truncated=%s "
+        "duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        summary.backup_runs_count if summary is not None else None,
+        summary.verification_runs_count if summary is not None else None,
+        summary.restore_samples_count if summary is not None else None,
+        summary.cleanup_runs_count if summary is not None else None,
+        summary.returned_definitions if summary is not None else None,
+        summary.truncated if summary is not None else None,
+        _request_duration_ms(),
+    )
+    return result
+
+
+def _get_metrics_timeline_sync(
+    *,
+    backup_definition: str | None,
+    archive_type: BackupType | None,
+    started_from: str | None,
+    started_to: str | None,
+    bucket: MetricsTimeBucket,
+    limit: int,
+    offset: int,
+) -> MetricsTimeline:
+    """Load configuration and query the cross-table metrics timeline."""
+    config = load_config()
+    return query_metrics_timeline(
+        config.metrics_db_path,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        started_from=started_from,
+        started_to=started_to,
+        bucket=bucket,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_TOOL_ANNOTATIONS)
+async def get_metrics_timeline(
+    backup_definition: Annotated[
+        str | None,
+        Field(
+            description="Only aggregate rows for this backup definition.",
+            max_length=MAX_BACKUP_DEFINITION_LENGTH,
+        ),
+    ] = None,
+    archive_type: Annotated[
+        BackupType | None,
+        Field(description="Only aggregate FULL, DIFF, or INCR archive rows."),
+    ] = None,
+    started_from: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC start date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    started_to: Annotated[
+        str | None,
+        Field(
+            description="Inclusive UTC end date in YYYY-MM-DD format.",
+            min_length=10,
+            max_length=10,
+        ),
+    ] = None,
+    bucket: Annotated[
+        MetricsTimeBucket,
+        Field(description="UTC time bucket: DAY, WEEK, or MONTH."),
+    ] = "DAY",
+    limit: Annotated[
+        int,
+        Field(
+            description="Maximum number of timeline buckets to return.",
+            ge=1,
+            le=MAX_LIST_LIMIT,
+        ),
+    ] = DEFAULT_LIST_LIMIT,
+    offset: Annotated[
+        int,
+        Field(description="Number of timeline buckets to skip.", ge=0),
+    ] = 0,
+) -> MetricsTimeline:
+    """Return bounded cross-table metrics grouped into UTC time buckets."""
+    with _expected_tool_errors():
+        backup_definition, archive_type = validate_archive_filters(
+            backup_definition,
+            archive_type,
+        )
+        started_from, started_to = validate_date_range(started_from, started_to)
+        bucket = validate_metrics_time_bucket(bucket)
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
+    result = await asyncio.to_thread(
+        _get_metrics_timeline_sync,
+        backup_definition=backup_definition,
+        archive_type=archive_type,
+        started_from=started_from,
+        started_to=started_to,
+        bucket=bucket,
+        limit=limit,
+        offset=offset,
+    )
+    logger.info(
+        "%-12s request_id=%s tool=get_metrics_timeline database_status=%s "
+        "bucket=%s total=%d returned=%d truncated=%s duration_ms=%d",
+        LOG_TOKEN_RESULT,
+        _request_id_for_log(),
+        result.database_status,
+        result.bucket,
+        result.total_count,
+        result.returned_count,
+        result.truncated,
         _request_duration_ms(),
     )
     return result
@@ -295,16 +1303,17 @@ async def list_archive_contents(
     ] = None,
 ) -> ArchiveContentsListing:
     """List one dar archive's contents with dar -l, capped by character count."""
-    name = validate_archive_name(name)
-    if filter is not None:
-        if not isinstance(filter, str):
-            raise TypeError("filter must be a string")
-        if len(filter) > MAX_ARCHIVE_FILTER_LENGTH:
-            raise ValueError(
-                f"filter must be at most {MAX_ARCHIVE_FILTER_LENGTH} characters"
-            )
-        if not filter:
-            filter = None
+    with _expected_tool_errors():
+        name = validate_archive_name(name)
+        if filter is not None:
+            if not isinstance(filter, str):
+                raise TypeError("filter must be a string")
+            if len(filter) > MAX_ARCHIVE_FILTER_LENGTH:
+                raise ValueError(
+                    f"filter must be at most {MAX_ARCHIVE_FILTER_LENGTH} characters"
+                )
+            if not filter:
+                filter = None
     max_listing_chars = _resolve_max_archive_listing_chars()
     result = await asyncio.to_thread(
         _list_archive_contents_sync,
@@ -397,12 +1406,13 @@ async def list_archives(
     ] = 0,
 ) -> ArchiveListing:
     """List available dar archives in the configured BACKUP_DIR."""
-    backup_definition, backup_type = validate_archive_filters(
-        backup_definition,
-        backup_type,
-    )
-    limit = validate_limit(limit)
-    offset = validate_offset(offset)
+    with _expected_tool_errors():
+        backup_definition, backup_type = validate_archive_filters(
+            backup_definition,
+            backup_type,
+        )
+        limit = validate_limit(limit)
+        offset = validate_offset(offset)
     max_entries = _resolve_max_dir_entries()
     result = await asyncio.to_thread(
         _list_archives_sync,
@@ -856,6 +1866,14 @@ def _log_startup(
         logger.info(
             "BACKUP.D_DIR:   %s",
             config.backup_d_dir if config.backup_d_dir is not None else "(not set)",
+        )
+        logger.info(
+            "METRICS_DB_PATH: %s",
+            (
+                config.metrics_db_path
+                if config.metrics_db_path is not None
+                else "(not set)"
+            ),
         )
         logger.info("=====================================")
     else:
